@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, Response, redirect, url_for, flash, session, jsonify, send_file
+﻿from flask import Flask, render_template, request, Response, redirect, url_for, flash, session, jsonify, send_file
 from pathlib import Path
 from datetime import datetime, date, timedelta
 from functools import wraps
@@ -1135,11 +1135,46 @@ def class_dashboard(class_id):
                                   (class_record["department"], class_record["department"])).fetchone()
         student_count = conn.execute("SELECT COUNT(*) FROM class_students WHERE class_id=?", (class_id,)).fetchone()[0]
         assigned_rolls = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=?", (class_id,))]
+
+        # Build recent attendance activity for this class
+        recent_sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
+            WHERE a.class_id=? ORDER BY a.session_date DESC, a.start_time DESC LIMIT 10""", (class_id,)).fetchall()
+
+        recent_activity = []
+        for s_row in recent_sessions:
+            records = conn.execute("SELECT roll, status FROM attendance_records WHERE session_id=?", (s_row["id"],)).fetchall()
+            rec_map = {r["roll"]: r["status"] for r in records}
+            pres_cnt = sum(1 for roll in assigned_rolls if rec_map.get(roll) in ("Present", "Late"))
+            abs_cnt = len(assigned_rolls) - pres_cnt
+            recent_activity.append({
+                "id": s_row["id"],
+                "subject_code": s_row["subject_code"],
+                "subject_name": s_row["subject_name"],
+                "session_date": s_row["session_date"],
+                "time": f"{s_row['start_time']}–{s_row['end_time']}",
+                "status": s_row["status"],
+                "present_count": pres_cnt,
+                "absent_count": abs_cnt,
+            })
+
+        # Aggregate statistics
+        total_sessions = conn.execute("SELECT COUNT(*) FROM attendance_sessions WHERE class_id=? AND status='completed'", (class_id,)).fetchone()[0]
+        total_present = 0
+        total_absent = 0
+        if total_sessions > 0:
+            total_present = conn.execute("SELECT COUNT(*) FROM attendance_records r JOIN attendance_sessions s ON s.id=r.session_id WHERE s.class_id=? AND s.status='completed' AND r.status IN ('Present', 'Late')", (class_id,)).fetchone()[0]
+            total_records = conn.execute("SELECT COUNT(*) FROM attendance_records r JOIN attendance_sessions s ON s.id=r.session_id WHERE s.class_id=? AND s.status='completed'", (class_id,)).fetchone()[0]
+            total_absent = total_records - total_present
+        overall_stats = {"total_sessions": total_sessions, "total_present": total_present, "total_absent": total_absent, "total_students": student_count}
+
     class_schedule = [row for row in _build_lecture_rows(date.today().isoformat())
                       if row["class_id"] == class_id]
+
     return render_template("class_dashboard.html", class_record=class_record, department=department,
                            student_count=student_count, admin_user=session.get("username", "hod"),
-                           user_role=session.get("role", "hod"), class_schedule=class_schedule)
+                           user_role=session.get("role", "hod"), class_schedule=class_schedule,
+                           recent_activity=recent_activity, overall_stats=overall_stats)
 
 
 @app.route("/classes/<int:class_id>/students", methods=["GET", "POST"])
@@ -1810,8 +1845,51 @@ def class_attendance_page(class_id):
             class_wide = conn.execute("SELECT 1 FROM lecturer_assignments WHERE user_id=? AND class_id=? AND subject_id IS NULL", (session["user_id"], class_id)).fetchone()
             if not class_wide:
                 sessions = [r for r in sessions if r["subject_id"] in allowed_subjects]
+    # Build subject-wise attendance history (aggregate across all sessions per subject)
+    students = load_students()
+    subject_history = []
+    with db() as conn:
+        for subj in subjects:
+            # Get all completed sessions for this subject in this class
+            subj_sessions = conn.execute("""SELECT a.id FROM attendance_sessions a
+                WHERE a.class_id=? AND a.subject_id=? AND a.status='completed' ORDER BY a.session_date DESC""",
+                (class_id, subj["id"])).fetchall()
+            if not subj_sessions:
+                continue
+            session_ids = [s["id"] for s in subj_sessions]
+            placeholders = ",".join("?" * len(session_ids))
+            # Get all records across these sessions
+            records = conn.execute(f"""SELECT roll, status, marked_at FROM attendance_records
+                WHERE session_id IN ({placeholders})""", session_ids).fetchall()
+            # Group by student roll
+            student_records = {}
+            for rec in records:
+                student_records.setdefault(rec["roll"], []).append(rec)
+            # Get assigned students for this class
+            assigned_rolls = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
+            present_rows = []
+            absent_rows = []
+            for roll in assigned_rolls:
+                student = students.get(roll, {"name": "Unknown"})
+                recs = student_records.get(roll, [])
+                # Student is present if marked Present/Late in any session
+                is_present = any(r["status"] in ("Present", "Late") for r in recs)
+                # Latest marked time
+                latest_time = max((r["marked_at"] for r in recs), default="—")
+                if is_present:
+                    present_rows.append({"roll": roll, "name": student["name"], "sessions": len(recs), "last_marked": latest_time})
+                else:
+                    status = recs[0]["status"] if recs else "Absent"
+                    absent_rows.append({"roll": roll, "name": student["name"], "status": status, "sessions": len(recs)})
+            subject_history.append({
+                "subject": subj,
+                "total_sessions": len(subj_sessions),
+                "present_rows": present_rows,
+                "absent_rows": absent_rows,
+            })
     return render_template("class_attendance.html", class_record=class_record, subjects=subjects, sessions=sessions,
-                           admin_user=session.get("username", "user"))
+                           subject_history=subject_history,
+                           admin_user=session.get("username", "user"), load_students=load_students)
 
 
 @app.route("/classes/<int:class_id>/attendance/start-mode", methods=["POST"])
@@ -1879,10 +1957,11 @@ def start_attendance_mode(class_id):
 @app.route("/classes/<int:class_id>/sessions/<int:session_id>", methods=["GET", "POST"])
 @class_access_required
 def class_session_report(class_id, session_id):
+    if request.method == "POST":
+        flash("Manual editing of attendance records is disabled.", "info")
+        return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
+
     students = load_students()
-    roster_size = 0
-    changed = 0
-    change_log = []
     with db() as conn:
         session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
             FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id
@@ -1890,46 +1969,37 @@ def class_session_report(class_id, session_id):
         if not session_row:
             flash("Session not found.", "error")
             return redirect(url_for("class_attendance_page", class_id=class_id))
+
         if session.get("role") == "lecturer":
             allowed = conn.execute("SELECT 1 FROM lecturer_assignments WHERE user_id=? AND class_id=? AND (subject_id IS NULL OR subject_id=?) LIMIT 1",
                                    (session["user_id"], class_id, session_row["subject_id"])).fetchone()
             if not allowed:
                 return render_template("forbidden.html"), 403
-        assigned = {r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=?", (class_id,))}
-        roster_size = len(assigned)
-        if request.method == "POST":
-            allowed_statuses = {"Present", "Late", "Absent", "Excused"}
-            submitted = {roll: request.form.get(f"status__{roll}", "") for roll in assigned}
-            invalid = [status for status in submitted.values() if status not in allowed_statuses]
-            if invalid:
-                flash("The attendance update included an invalid status. No changes were saved.", "error")
-                return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
-            now = datetime.now().isoformat(timespec="seconds")
-            changed = 0
-            for roll, status in submitted.items():
-                existing = conn.execute("SELECT status FROM attendance_records WHERE session_id=? AND roll=?",
-                                        (session_id, roll)).fetchone()
-                if existing is None or existing["status"] != status:
-                    conn.execute("""INSERT INTO attendance_records(session_id,roll,student_name,status,marked_at)
-                        VALUES(?,?,?,?,?) ON CONFLICT(session_id,roll) DO UPDATE SET
-                        student_name=excluded.student_name,status=excluded.status,marked_at=excluded.marked_at""",
-                                 (session_id, roll, students.get(roll, {}).get("name", roll), status, now))
-                    changed += 1
-                    change_log.append(f"{roll}:{existing['status'] if existing else 'Unrecorded'}->{status}")
-        else:
-            present = {r["roll"]: r for r in conn.execute("SELECT * FROM attendance_records WHERE session_id=?", (session_id,))}
-            rows = []
-            for roll in sorted(assigned):
-                student = students.get(roll, {"name": "Unknown", "enrolled": False})
-                record = present.get(roll)
-                rows.append({"roll": roll, "name": student["name"], "status": record["status"] if record else "Absent",
-                             "time": record["marked_at"] if record else "—"})
-    if request.method == "POST":
-        audit("attendance_roster_corrected", "session", session_id,
-              f"class={class_id}; changed={changed}; roster_size={roster_size}; changes={','.join(change_log)}")
-        flash(f"Roster saved. {changed} attendance status{'es' if changed != 1 else ''} updated.", "success")
-        return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
-    return render_template("class_session_report.html", session_row=session_row, rows=rows,
+
+        assigned_rolls = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
+        records = {r["roll"]: r for r in conn.execute("SELECT * FROM attendance_records WHERE session_id=?", (session_id,))}
+
+        present_rows = []
+        absent_rows = []
+
+        for roll in assigned_rolls:
+            student = students.get(roll, {"name": "Unknown"})
+            record = records.get(roll)
+            row_data = {
+                "roll": roll,
+                "name": student["name"],
+                "status": record["status"] if record else "Absent",
+                "time": record["marked_at"] if record else "—"
+            }
+            if record and record["status"] in ("Present", "Late"):
+                present_rows.append(row_data)
+            else:
+                absent_rows.append(row_data)
+
+    return render_template("class_session_report.html",
+                           session_row=session_row,
+                           present_rows=present_rows,
+                           absent_rows=absent_rows,
                            admin_user=session.get("username", "user"))
 
 
@@ -1964,6 +2034,238 @@ def export_class_session_csv(class_id, session_id):
     filename = f"attendance_{session_row['class_code']}_{session_row['session_date']}_session-{session_id}.csv"
     return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename={filename}"})
+
+
+@app.get("/classes/<int:class_id>/sessions/<int:session_id>/export.xlsx")
+@class_access_required
+def export_class_session_excel(class_id, session_id):
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+    except ImportError:
+        flash("Excel export needs openpyxl.", "error")
+        return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
+    with db() as conn:
+        session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
+            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id
+            WHERE a.id=? AND a.class_id=?""", (session_id, class_id)).fetchone()
+        assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
+        records = {r["roll"]: r for r in conn.execute("SELECT roll,status,marked_at FROM attendance_records WHERE session_id=?", (session_id,))}
+    students = load_students()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Attendance"
+    ws.append(["Roll number", "Student name", "Status", "Marked at"])
+    for roll in assigned:
+        student = students.get(roll, {"name": "Unknown"})
+        record = records.get(roll)
+        ws.append([roll, student["name"], record["status"] if record else "Absent", record["marked_at"] if record else ""])
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    filename = f"attendance_{session_row['class_code']}_{session_row['session_date']}_session-{session_id}.xlsx"
+    return send_file(out, as_attachment=True, download_name=filename,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/classes/<int:class_id>/sessions/<int:session_id>/export.pdf")
+@class_access_required
+def export_class_session_pdf(class_id, session_id):
+    try:
+        from reportlab.lib import colors
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.styles import getSampleStyleSheet
+    except ImportError:
+        flash("PDF export needs reportlab.", "error")
+        return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
+    with db() as conn:
+        session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
+            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id
+            WHERE a.id=? AND a.class_id=?""", (session_id, class_id)).fetchone()
+        assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
+        records = {r["roll"]: r for r in conn.execute("SELECT roll,status,marked_at FROM attendance_records WHERE session_id=?", (session_id,))}
+    students = load_students()
+    out = io.BytesIO()
+    doc = SimpleDocTemplate(out, rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28)
+    styles = getSampleStyleSheet()
+    elements = [Paragraph(f"Attendance Report: {session_row['class_code']} - {session_row['subject_name']}", styles["Title"]),
+                Paragraph(f"Date: {session_row['session_date']}", styles["Normal"]), Spacer(1, 12)]
+    table_data = [["Roll Number", "Student Name", "Status", "Marked at"]]
+    for roll in assigned:
+        student = students.get(roll, {"name": "Unknown"})
+        record = records.get(roll)
+        table_data.append([roll, student["name"], record["status"] if record else "Absent", record["marked_at"] if record else ""])
+    table = Table(table_data)
+    table.setStyle(TableStyle([("GRID", (0,0), (-1,-1), 0.5, colors.black)]))
+    elements.append(table)
+    doc.build(elements)
+    out.seek(0)
+    filename = f"attendance_{session_row['class_code']}_{session_row['session_date']}_session-{session_id}.pdf"
+    return send_file(out, as_attachment=True, download_name=filename, mimetype="application/pdf")
+
+
+@app.get("/classes/<int:class_id>/export.csv")
+@class_access_required
+def export_class_csv(class_id):
+    with db() as conn:
+        class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
+        if not class_record:
+            flash("Class not found.", "error")
+            return redirect(url_for("department_management"))
+        assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
+        sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
+            WHERE a.class_id=? AND a.status='completed' ORDER BY a.session_date DESC, a.start_time DESC""", (class_id,)).fetchall()
+
+        # Collect all attendance records
+        session_ids = [s["id"] for s in sessions]
+        records = {}
+        if session_ids:
+            placeholders = ",".join("?" * len(session_ids))
+            recs = conn.execute(f"SELECT session_id, roll, status, marked_at FROM attendance_records WHERE session_id IN ({placeholders})", session_ids).fetchall()
+            for r in recs:
+                records[(r["session_id"], r["roll"])] = r
+
+    students = load_students()
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["Class", "Subject Code", "Subject Name", "Session Date", "Time", "Roll Number", "Student Name", "Status", "Marked At"])
+
+    for s_row in sessions:
+        for roll in assigned:
+            student = students.get(roll, {"name": "Unknown"})
+            rec = records.get((s_row["id"], roll))
+            writer.writerow([
+                class_record["class_code"],
+                s_row["subject_code"],
+                s_row["subject_name"],
+                s_row["session_date"],
+                f"{s_row['start_time']}–{s_row['end_time']}",
+                roll,
+                student["name"],
+                rec["status"] if rec else "Absent",
+                rec["marked_at"] if rec else ""
+            ])
+
+    filename = f"class_attendance_{class_record['class_code']}_summary.csv"
+    return Response("﻿" + output.getvalue(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename={filename}"})
+
+
+@app.get("/classes/<int:class_id>/export.xlsx")
+@class_access_required
+def export_class_excel(class_id):
+    try:
+        from openpyxl import Workbook
+    except ImportError:
+        flash("Excel export needs openpyxl.", "error")
+        return redirect(url_for("class_dashboard", class_id=class_id))
+    with db() as conn:
+        class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
+        if not class_record:
+            flash("Class not found.", "error")
+            return redirect(url_for("department_management"))
+        assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
+        sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
+            WHERE a.class_id=? AND a.status='completed' ORDER BY a.session_date DESC, a.start_time DESC""", (class_id,)).fetchall()
+
+        session_ids = [s["id"] for s in sessions]
+        records = {}
+        if session_ids:
+            placeholders = ",".join("?" * len(session_ids))
+            recs = conn.execute(f"SELECT session_id, roll, status, marked_at FROM attendance_records WHERE session_id IN ({placeholders})", session_ids).fetchall()
+            for r in recs:
+                records[(r["session_id"], r["roll"])] = r
+
+    students = load_students()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Class Attendance"
+    ws.append(["Subject Code", "Subject Name", "Session Date", "Time", "Roll Number", "Student Name", "Status", "Marked At"])
+
+    for s_row in sessions:
+        for roll in assigned:
+            student = students.get(roll, {"name": "Unknown"})
+            rec = records.get((s_row["id"], roll))
+            ws.append([
+                s_row["subject_code"],
+                s_row["subject_name"],
+                s_row["session_date"],
+                f"{s_row['start_time']}–{s_row['end_time']}",
+                roll,
+                student["name"],
+                rec["status"] if rec else "Absent",
+                rec["marked_at"] if rec else ""
+            ])
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    filename = f"class_attendance_{class_record['class_code']}_summary.xlsx"
+    return send_file(out, as_attachment=True, download_name=filename,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/classes/<int:class_id>/export.pdf")
+@class_access_required
+def export_class_pdf(class_id):
+    try:
+        from reportlab.lib import colors
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.styles import getSampleStyleSheet
+    except ImportError:
+        flash("PDF export needs reportlab.", "error")
+        return redirect(url_for("class_dashboard", class_id=class_id))
+    with db() as conn:
+        class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
+        if not class_record:
+            flash("Class not found.", "error")
+            return redirect(url_for("department_management"))
+        assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
+        sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
+            WHERE a.class_id=? AND a.status='completed' ORDER BY a.session_date DESC, a.start_time DESC""", (class_id,)).fetchall()
+
+        session_ids = [s["id"] for s in sessions]
+        records = {}
+        if session_ids:
+            placeholders = ",".join("?" * len(session_ids))
+            recs = conn.execute(f"SELECT session_id, roll, status, marked_at FROM attendance_records WHERE session_id IN ({placeholders})", session_ids).fetchall()
+            for r in recs:
+                records[(r["session_id"], r["roll"])] = r
+
+    students = load_students()
+    out = io.BytesIO()
+    doc = SimpleDocTemplate(out, rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28)
+    styles = getSampleStyleSheet()
+    elements = [
+        Paragraph(f"Class Attendance Summary: {class_record['class_code']}", styles["Title"]),
+        Spacer(1, 12)
+    ]
+
+    table_data = [["Subject", "Date", "Roll", "Name", "Status", "Marked At"]]
+    for s_row in sessions:
+        for roll in assigned:
+            student = students.get(roll, {"name": "Unknown"})
+            rec = records.get((s_row["id"], roll))
+            table_data.append([
+                s_row["subject_code"],
+                s_row["session_date"],
+                roll,
+                student["name"],
+                rec["status"] if rec else "Absent",
+                rec["marked_at"] if rec else ""
+            ])
+
+    table = Table(table_data)
+    table.setStyle(TableStyle([("GRID", (0,0), (-1,-1), 0.5, colors.black)]))
+    elements.append(table)
+    doc.build(elements)
+    out.seek(0)
+    filename = f"class_attendance_{class_record['class_code']}_summary.pdf"
+    return send_file(out, as_attachment=True, download_name=filename, mimetype="application/pdf")
+
 
 
 def recover_stale_sessions(now):
