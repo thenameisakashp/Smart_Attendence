@@ -18,44 +18,44 @@
         <div class="top-actions">
           <a class="button ghost" href="{{ url_for('class_attendance_page',class_id=session_row.class_id) }}">← Attendance</a>
           <a class="button primary" href="{{ url_for('export_class_session_csv',class_id=session_row.class_id,session_id=session_row.id) }}">Download CSV</a>
+          <a class="button primary" href="{{ url_for('export_class_session_excel',class_id=session_row.class_id,session_id=session_row.id) }}">Download Excel</a>
+          <a class="button primary" href="{{ url_for('export_class_session_pdf',class_id=session_row.class_id,session_id=session_row.id) }}">Download PDF</a>
         </div>
       </header>
       {% with messages=get_flashed_messages(with_categories=true) %}
         {% for category,message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}
       {% endwith %}
-      <section class="panel">
-        <div class="panel-head">
-          <div><h3>Review and save roster</h3><p>Correct recognition misses and record absences or approved excuses. Every change is logged.</p></div>
-          <span class="pill">{{ rows|length }} students</span>
-        </div>
-        <form method="post" class="roster-form">
+
+      <div class="grid-2">
+        <section class="panel">
+          <div class="panel-head"><div><h3>Present Students</h3></div><span class="pill">{{ present_rows|length }}</span></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>ROLL / USN</th><th>STUDENT</th><th>STATUS</th><th>LAST UPDATED</th></tr></thead>
+              <thead><tr><th>ROLL</th><th>NAME</th><th>TIME</th></tr></thead>
               <tbody>
-                {% for r in rows %}
-                <tr>
-                  <td><code>{{ r.roll }}</code></td>
-                  <td>{{ r.name }}</td>
-                  <td>
-                    <label class="sr-only" for="status-{{ loop.index }}">Attendance status for {{ r.name }}</label>
-                    <select class="status-select" id="status-{{ loop.index }}" name="status__{{ r.roll }}">
-                      {% for option in ['Present', 'Late', 'Absent', 'Excused'] %}
-                      <option value="{{ option }}" {% if r.status == option %}selected{% endif %}>{{ option }}</option>
-                      {% endfor %}
-                    </select>
-                  </td>
-                  <td>{{ r.time }}</td>
-                </tr>
-                {% else %}
-                <tr><td colspan="4" class="empty">No students are assigned to this class.</td></tr>
-                {% endfor %}
+                {% for r in present_rows %}
+                <tr><td><code>{{ r.roll }}</code></td><td>{{ r.name }}</td><td>{{ r.time }}</td></tr>
+                {% else %}<tr><td colspan="3" class="empty">No students present.</td></tr>{% endfor %}
               </tbody>
             </table>
           </div>
-          {% if rows %}<div class="roster-actions"><span class="muted">Saving updates the session report and its CSV export.</span><button class="button primary" type="submit">Save roster</button></div>{% endif %}
-        </form>
-      </section>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><div><h3>Absent / Excused Students</h3></div><span class="pill">{{ absent_rows|length }}</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>ROLL</th><th>NAME</th><th>STATUS</th></tr></thead>
+              <tbody>
+                {% for r in absent_rows %}
+                <tr><td><code>{{ r.roll }}</code></td><td>{{ r.name }}</td><td>{{ r.status }}</td></tr>
+                {% else %}<tr><td colspan="3" class="empty">No absent students.</td></tr>{% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
       <footer>SMART ATTENDANCE <span>•</span> {{ session_row.class_code }} SESSION</footer>
     </main>
   </div>

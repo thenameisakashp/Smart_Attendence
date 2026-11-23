@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
@@ -57,17 +57,11 @@
             <article class="stat"><label>TODAY'S PRESENT</label><strong>{{ data.present }}</strong><small>{{ data.rate }}% attendance rate</small></article>
         </section>
 
-        {% if recent_sessions %}
-        <section class="panel compact-panel">
-            <div class="panel-head"><div><h3>Recent attendance activity</h3><p>Latest sessions recorded today.</p></div><span class="pill">{{ recent_sessions|length }} sessions</span></div>
-            <div class="table-wrap"><table><thead><tr><th>CLASS</th><th>SUBJECT</th><th>TIME</th><th>PRESENT</th><th>STATUS</th></tr></thead><tbody>
-                {% for item in recent_sessions %}<tr><td><b>{{ item.class_name }}</b></td><td>{{ item.subject }}</td><td>{{ item.time }}</td><td>{{ item.present|length }} students</td><td><span class="status {{ 'present' if item.status == 'completed' else 'pending' if item.status in ['scheduled','running'] else 'absent' }}">{{ item.status|replace('_', ' ')|title }}</span></td></tr>{% endfor %}
-            </tbody></table></div>
-        </section>
-        {% endif %}
+
 
         <footer>SMART ATTENDANCE <span>•</span> DEPARTMENT WORKSPACE OVERVIEW</footer>
     </main>
 </div>
 </body>
 </html>
+

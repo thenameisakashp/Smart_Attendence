@@ -108,6 +108,56 @@
                     </section>
                     {% endif %}
 
+                    {% if recent_activity %}
+                    <section class="panel compact-panel">
+                        <div class="panel-head"><div><h3>Recent Attendance Activity</h3><p>Latest attendance sessions for this class.</p></div><span class="pill">{{ recent_activity|length }} sessions</span></div>
+                        <div class="table-wrap"><table><thead><tr><th>DATE</th><th>SUBJECT</th><th>TIME</th><th>PRESENT</th><th>ABSENT</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>
+                            {% for act in recent_activity %}
+                            <tr>
+                                <td>{{ act.session_date }}</td>
+                                <td>{{ act.subject_code }} — {{ act.subject_name }}</td>
+                                <td>{{ act.time }}</td>
+                                <td><b>{{ act.present_count }}</b></td>
+                                <td><b>{{ act.absent_count }}</b></td>
+                                <td><span class="status {{ 'present' if act.status == 'completed' else 'pending' if act.status in ['scheduled','running'] else 'absent' }}">{{ act.status|replace('_', ' ')|title }}</span></td>
+                                <td>
+                                    <a class="text-link" href="{{ url_for('class_session_report', class_id=class_record.id, session_id=act.id) }}">Open report ↗</a>
+                                    |
+                                    <a class="text-link" href="{{ url_for('export_class_session_csv', class_id=class_record.id, session_id=act.id) }}">CSV</a>
+                                    |
+                                    <a class="text-link" href="{{ url_for('export_class_session_excel', class_id=class_record.id, session_id=act.id) }}">Excel</a>
+                                    |
+                                    <a class="text-link" href="{{ url_for('export_class_session_pdf', class_id=class_record.id, session_id=act.id) }}">PDF</a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody></table></div>
+                    </section>
+                    {% endif %}
+
+                    {% if overall_stats %}
+                    <section class="panel compact-panel">
+                        <div class="panel-head"><div><h3>Class Attendance Summary</h3><p>Aggregate present/absent across all completed sessions.</p></div><span class="pill">{{ overall_stats.total_sessions }} sessions</span></div>
+                        <div class="grid-2">
+                            <section class="panel stat-card present-stat">
+                                <h3>Total Present</h3>
+                                <div class="stat-value">{{ overall_stats.total_present }}</div>
+                                <small>{{ overall_stats.total_students }} students across {{ overall_stats.total_sessions }} sessions</small>
+                            </section>
+                            <section class="panel stat-card absent-stat">
+                                <h3>Total Absent</h3>
+                                <div class="stat-value">{{ overall_stats.total_absent }}</div>
+                                <small>{{ overall_stats.total_students }} students across {{ overall_stats.total_sessions }} sessions</small>
+                            </section>
+                        </div>
+                        <div class="panel-actions" style="margin-top: 1rem;">
+                            <a class="button primary" href="{{ url_for('export_class_csv', class_id=class_record.id) }}">Download CSV</a>
+                            <a class="button primary" href="{{ url_for('export_class_excel', class_id=class_record.id) }}">Download Excel</a>
+                            <a class="button primary" href="{{ url_for('export_class_pdf', class_id=class_record.id) }}">Download PDF</a>
+                        </div>
+                    </section>
+                    {% endif %}
+
                     <div	class="notice">
                         <b>Camera requirement:</b> Recognition runs on the computer hosting this application. Ensure the YuNet and SFace model files exist in <code>models/</code>, and keep this Flask process running for automatic timetable launches.
                     </div>
