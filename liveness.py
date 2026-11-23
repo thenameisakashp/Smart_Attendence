@@ -52,7 +52,7 @@ class LivenessChallenge:
         self.reset()
 
     def reset(self):
-        """Reset challenge state for a new liveness session."""
+        """Reset challenge state for a new liveness session (only blink eye challenge required)."""
         self.started = time.monotonic()
         self.phase = "baseline"
         self.baseline_ears = []
@@ -67,17 +67,16 @@ class LivenessChallenge:
         self.texture_scores = deque(maxlen=24)
         self.depth_scores = deque(maxlen=24)
         self.mouth_samples = deque(maxlen=24)
-        self.actions = ["blink", random.choice(("mouth", "turn", "smile"))]
-        random.shuffle(self.actions)
+        self.actions = ["blink"]
         self.action_index = 0
         self.action_streak = 0
-        self.turn_direction = random.choice((-1, 1))
+        self.turn_direction = 1
         self.passed = False
         self.failed = False
         self.score = 0
         self.passive_score = 0
         self.active_score = 0
-        self.instruction = "Face the camera with eyes open"
+        self.instruction = "Blink your eyes to verify"
         self.error_message = ""
 
     @staticmethod
@@ -144,14 +143,7 @@ class LivenessChallenge:
     def _action_prompt(self):
         action = self._current_action()
         if action == "blink":
-            return "Blink both eyes"
-        if action == "mouth":
-            return "Open your mouth"
-        if action == "turn":
-            side = "right" if self.turn_direction > 0 else "left"
-            return f"Turn toward the {side} side of the image"
-        if action == "smile":
-            return "Smile"
+            return "Blink your eyes"
         return "Checking live signals"
 
     def _complete_action(self):
@@ -241,15 +233,9 @@ class LivenessChallenge:
         action = self._current_action()
         if action == "blink" and self.blinks > previous_blinks:
             self.action_streak += 1
-        elif action == "mouth":
-            self.action_streak = self.action_streak + 1 if mar > 0.38 else 0
-        elif action == "turn":
-            turned = (yaw - self.yaw_center) * self.turn_direction > 0.055
-            self.action_streak = self.action_streak + 1 if turned else 0
-        elif action == "smile":
-            self.action_streak = self.action_streak + 1 if smile else 0
 
-        if self.action_streak >= (2 if action == "blink" else 3):
+        # Only 1 blink required
+        if self.action_streak >= 1:
             self._complete_action()
 
         self.active_score = round(100 * self.action_index / len(self.actions))
