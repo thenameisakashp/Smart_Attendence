@@ -10,12 +10,7 @@
 <div class="layout">
     <aside class="sidebar">
         <div class="brand"><span class="brand-icon">SA</span><div><b>Smart Attendance</b><small>TIMETABLE</small></div></div>
-        <nav>
-            <a href="{{ url_for('index') }}">▦ Main dashboard</a>
-            {% if department %}<a href="{{ url_for('department_dashboard', department_id=department.id) }}">▤ {{ department.code }} workspace</a>{% endif %}
-            <a class="active" href="{{ url_for('timetable_page', department_id=department.id) if department else url_for('timetable_page') }}">◷ Timetable</a>
-            <a href="{{ url_for('department_management') }}">▤ Departments</a>
-        </nav>
+        <nav><span class="nav-label">WORKSPACE</span><a href="{{ url_for('index') }}">Dashboard</a>{% if department %}<a href="{{ url_for('department_dashboard', department_id=department.id) }}">{{ department.code }} workspace</a>{% endif %}<a href="{{ url_for('department_management') }}">Departments & classes</a><a href="{{ url_for('students_page') }}">Students</a><a href="{{ url_for('lecturers_page') }}">Lecturers</a><a class="active" href="{{ url_for('timetable_page', department_id=department.id) if department else url_for('timetable_page') }}">Timetable</a></nav>
         <div class="side-bottom"><div><b>Local system</b><small>{{ admin_user }}</small></div></div>
     </aside>
     <main class="main">

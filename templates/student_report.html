@@ -16,11 +16,7 @@
                         <small>FACE RECOGNITION</small>
                     </div>
                 </div>
-                <nav>
-                    <a href="{{ url_for('index') }}">▦ Dashboard</a>
-                    <a href="{{ url_for('students_page') }}">♙ Students</a>
-                    <a href="{{ url_for('department_management') }}">▤ Class management</a>
-                </nav>
+                <nav><span class="nav-label">WORKSPACE</span><a href="{{ url_for('index') }}">Dashboard</a><a href="{{ url_for('department_management') }}">Departments & classes</a><a class="active" href="{{ url_for('students_page') }}">Students</a><a href="{{ url_for('lecturers_page') }}">Lecturers</a><a href="{{ url_for('timetable_page') }}">Timetable</a></nav>
             </aside>
             <main class="main">
                 <header class="topbar">
@@ -35,7 +31,7 @@
                     <article class="stat">
                         <label>PRESENT DAYS</label>
                         <strong>{{ stats.present_days }}</strong>
-                        <small>Within the last 30 calendar days</small>
+                        <small>Since semester start{% if stats.period_start %}: {{ stats.period_start }}{% endif %}</small>
                     </article>
                     <article class="stat">
                         <label>ATTENDANCE RATE</label>
@@ -43,20 +39,21 @@
                         <div class="progress">
                             <span style=" width: {{stats.rate}} % "></span>
                         </div>
+                        <small>{{ stats.present_sessions }} of {{ stats.tracked_sessions }} completed sessions attended</small>
                     </article>
                     <article class="stat">
                         <label>ATTENDANCE ALERT</label>
-                        <strong class="{{ 'alert-red' if stats.rate < 75 else 'alert-green' }}">
-                            {{ 'LOW' if stats.rate < 75 else 'OK' }}
+                        <strong class="{{ 'alert-red' if stats.tracked_sessions and stats.rate < 75 else 'alert-green' }}">
+                            {% if not stats.tracked_sessions %}NO DATA{% else %}{{ 'LOW' if stats.rate < 75 else 'OK' }}{% endif %}
                         </strong>
-                        <small>{{ 'Below the 75% threshold' if stats.rate < 75 else 'At or above 75%' }}</small>
+                        <small>{% if not stats.tracked_sessions %}No completed sessions in this period{% elif stats.rate < 75 %}Below the 75% threshold{% else %}At or above 75%{% endif %}</small>
                     </article>
                 </section>
                 <section class="panel">
                     <div class="panel-head">
                         <div>
                             <h3>Recorded attendance history</h3>
-                            <p>Only dates with a matching attendance CSV record appear here.</p>
+                            <p>Session records from the semester start, including absences from completed class sessions.</p>
                         </div>
                         <span class="pill">{{ history|length }} records</span>
                     </div>
@@ -65,6 +62,8 @@
                             <thead>
                                 <tr>
                                     <th>DATE</th>
+                                    <th>CLASS</th>
+                                    <th>SUBJECT</th>
                                     <th>TIME</th>
                                     <th>STATUS</th>
                                 </tr>
@@ -73,12 +72,14 @@
                                 {% for row in history %}
                                 <tr>
                                     <td>{{ row.date }}</td>
+                                    <td>{{ row.class_name or '—' }}</td>
+                                    <td>{{ row.subject or '—' }}</td>
                                     <td>{{ row.time or '—' }}</td>
-                                    <td><span class="status {{ 'present' if row.status|lower == 'present' else 'absent' }}">{{ row.status }}</span></td>
+                                    <td><span class="status {{ row.status|lower }}">{{ row.status }}</span></td>
                                 </tr>
                                 {% else %}
                                 <tr>
-                                    <td colspan="3" class="empty">No attendance history found for this student.</td>
+                                    <td colspan="5" class="empty">No attendance history found for this student.</td>
                                 </tr>
                                 {% endfor %}
                             </tbody>
@@ -86,7 +87,7 @@
                     </div>
                 </section>
                 <div class="notice">
-                    The 30-day rate uses calendar days, not scheduled class days. Adjust this interpretation to your college timetable if needed.
+                    The rate is based on completed class sessions since semester start; Present and Late count as attended. Excused sessions are not counted as attendance. {% if stats.period_start and not stats.start_is_configured %}This existing class has no semester start date set, so the report starts at its earliest recorded attendance. Set the date in Departments &amp; classes → Edit to use the official semester start.{% elif not stats.period_start %}Set the class semester start date in Departments &amp; classes → Edit; the report will use the first available attendance date until then.{% endif %}
                 </div>
             </main>
         </div>

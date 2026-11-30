@@ -105,6 +105,7 @@ def init_db():
             semester INTEGER NOT NULL CHECK(semester BETWEEN 1 AND 8),
             section TEXT NOT NULL,
             academic_year TEXT NOT NULL,
+            semester_start_date TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS departments (
@@ -175,6 +176,9 @@ def init_db():
             size_bytes INTEGER, status TEXT NOT NULL, created_at TEXT NOT NULL)""")
 
         session_columns = {row[1] for row in conn.execute("PRAGMA table_info(attendance_sessions)")}
+        class_columns = {row[1] for row in conn.execute("PRAGMA table_info(classes)")}
+        if "semester_start_date" not in class_columns:
+            conn.execute("ALTER TABLE classes ADD COLUMN semester_start_date TEXT NOT NULL DEFAULT ''")
         if "process_id" not in session_columns:
             conn.execute("ALTER TABLE attendance_sessions ADD COLUMN process_id INTEGER")
         if "launch_attempts" not in session_columns:
@@ -642,18 +646,107 @@ def dashboard_data(day_text, search="", classes_by_roll=None, branch="all", clas
             "attendance_count": len(attendance), "all_days": all_days()}
 
 
-def student_attendance_stats(roll, days=30):
-    day_list = [date.today() - timedelta(days=i) for i in range(days - 1, -1, -1)]
-    present_count = 0
-    records = []
-    for d in day_list:
-        rec = load_attendance(d.isoformat()).get(roll)
-        is_present = bool(rec and rec["status"].casefold() in {"present", "late"})
-        present_count += int(is_present)
-        records.append({"date": d.isoformat(), "present": is_present,
-                        "time": rec["time"] if rec else "—"})
-    rate = round(present_count / days * 100) if days else 0
-    return {"present_days": present_count, "tracked_days": days, "rate": rate, "records": records}
+def student_attendance_stats(roll):
+    """Build a semester-to-date report from class sessions, legacy sessions, and CSVs."""
+    events = []
+    configured_starts = []
+    web_class_ids = set()
+
+    with db() as conn:
+        memberships = conn.execute("""SELECT c.id,c.semester_start_date
+            FROM class_students cs JOIN classes c ON c.id=cs.class_id WHERE cs.roll=?""", (roll,)).fetchall()
+        web_class_ids = {row["id"] for row in memberships}
+        configured_starts.extend(row["semester_start_date"] for row in memberships
+                                 if row["semester_start_date"])
+        if web_class_ids:
+            placeholders = ",".join("?" for _ in web_class_ids)
+            rows = conn.execute(f"""SELECT a.id,a.session_date,a.start_time,a.status AS session_status,
+                    c.class_code,s.code AS subject,r.status AS record_status,r.marked_at
+                FROM attendance_sessions a
+                JOIN classes c ON c.id=a.class_id
+                JOIN subjects s ON s.id=a.subject_id
+                LEFT JOIN attendance_records r ON r.session_id=a.id AND r.roll=?
+                WHERE a.class_id IN ({placeholders}) AND a.status='completed'
+                ORDER BY a.session_date,a.start_time""", (roll, *web_class_ids)).fetchall()
+            for row in rows:
+                marked_at = row["marked_at"] or ""
+                events.append({"date": row["session_date"],
+                    "time": marked_at.split("T")[-1][:8] if "T" in marked_at else (marked_at[-8:] or row["start_time"]),
+                    "class_name": row["class_code"], "subject": row["subject"],
+                    "status": row["record_status"] or "Absent", "source": "class"})
+
+    if LEGACY_ATTENDANCE_DB.exists():
+        legacy = None
+        try:
+            legacy = sqlite3.connect(LEGACY_ATTENDANCE_DB, timeout=3)
+            legacy.row_factory = sqlite3.Row
+            rows = legacy.execute("""SELECT a.session_date,a.start_time,a.status AS session_status,
+                    sec.name AS class_name,a.subject,r.status AS record_status,r.marked_at
+                FROM attendance_sessions a
+                JOIN sections sec ON sec.id=a.section_id
+                JOIN students st ON st.section_id=a.section_id AND st.roll_number=?
+                LEFT JOIN attendance_records r ON r.session_id=a.id AND r.student_id=st.id
+                WHERE a.status='completed' ORDER BY a.session_date,a.start_time""", (roll,)).fetchall()
+            for row in rows:
+                marked_at = row["marked_at"] or ""
+                events.append({"date": row["session_date"],
+                    "time": marked_at.split(" ")[-1][:8] if marked_at else row["start_time"],
+                    "class_name": row["class_name"], "subject": row["subject"],
+                    "status": row["record_status"] or "Absent", "source": "legacy"})
+        except sqlite3.Error:
+            pass
+        finally:
+            if legacy is not None:
+                legacy.close()
+
+    # CSV workflows do not always have a matching session row. Read both the
+    # current data folder and the old project-root folder for backward compatibility.
+    csv_dirs = {ATTENDANCE_DIR, BASE_DIR / "attendance_records"}
+    for csv_dir in csv_dirs:
+        for path in csv_dir.glob("attendance_*.csv"):
+            day_text = path.stem.removeprefix("attendance_")
+            try:
+                date.fromisoformat(day_text)
+                with path.open("r", newline="", encoding="utf-8-sig") as stream:
+                    for row in csv.DictReader(stream):
+                        row_roll = (row.get("Roll Number") or row.get("roll_number") or
+                                    row.get("Roll") or row.get("roll") or "").strip()
+                        if row_roll != roll:
+                            continue
+                        events.append({"date": day_text,
+                            "time": (row.get("Time") or row.get("Timestamp") or row.get("time") or "").strip(),
+                            "class_name": (row.get("Class") or row.get("Section") or row.get("class_name") or "").strip(),
+                            "subject": (row.get("Subject") or row.get("subject") or "").strip(),
+                            "status": (row.get("Status") or row.get("status") or "Present").strip() or "Present",
+                            "source": "csv"})
+            except (OSError, ValueError):
+                continue
+
+    all_event_dates = [event["date"] for event in events if event.get("date")]
+    valid_starts = []
+    for value in configured_starts:
+        try:
+            valid_starts.append(date.fromisoformat(value))
+        except (TypeError, ValueError):
+            continue
+    # Older classes have no configured date yet; use their first recorded session
+    # until the HOD sets the actual semester start date in class settings.
+    period_start = min(valid_starts).isoformat() if valid_starts else (min(all_event_dates) if all_event_dates else "")
+    if period_start:
+        events = [event for event in events if event["date"] >= period_start]
+    events.sort(key=lambda event: (event["date"], event["time"], event["class_name"], event["subject"]))
+
+    present_statuses = {"present", "late"}
+    countable_events = [event for event in events if event["status"].casefold() != "excused"]
+    present_events = [event for event in countable_events if event["status"].casefold() in present_statuses]
+    tracked_sessions = len(countable_events)
+    present_sessions = len(present_events)
+    present_days = len({event["date"] for event in present_events})
+    rate = round(present_sessions / tracked_sessions * 100) if tracked_sessions else 0
+    return {"present_days": present_days, "present_sessions": present_sessions,
+            "tracked_sessions": tracked_sessions, "rate": rate,
+            "period_start": period_start, "start_is_configured": bool(valid_starts),
+            "records": events}
 
 
 @app.route("/setup", methods=["GET", "POST"])
@@ -1118,8 +1211,13 @@ def class_management(department_id):
         section = request.form.get("section", "").strip().upper()
         academic_year = request.form.get("academic_year", "").strip()
         semester_text = request.form.get("semester", "").strip()
-        if not all([class_code, section, academic_year, semester_text]):
-            flash("Complete all class fields before saving.", "error")
+        semester_start_date = request.form.get("semester_start_date", "").strip()
+        try:
+            date.fromisoformat(semester_start_date)
+        except ValueError:
+            semester_start_date = ""
+        if not all([class_code, section, academic_year, semester_text, semester_start_date]):
+            flash("Complete all class fields, including the semester start date.", "error")
         elif any(len(value) > limit for value, limit in [(class_code, 40), (section, 20), (academic_year, 20)]):
             flash("One or more class fields are too long.", "error")
         else:
@@ -1129,8 +1227,8 @@ def class_management(department_id):
                     raise ValueError
                 now = datetime.now().isoformat(timespec="seconds")
                 with db() as conn:
-                    conn.execute("INSERT INTO classes(class_code, department, semester, section, academic_year, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
-                                 (class_code, department["code"], semester, section, academic_year, now, now))
+                    conn.execute("INSERT INTO classes(class_code, department, semester, section, academic_year, semester_start_date, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                                 (class_code, department["code"], semester, section, academic_year, semester_start_date, now, now))
                 flash(f"Class {class_code} created in {department['name']}.", "success")
                 return redirect(url_for("class_management", department_id=department_id))
             except ValueError:
@@ -1259,8 +1357,13 @@ def edit_class(class_id):
     section = request.form.get("section", "").strip().upper()
     academic_year = request.form.get("academic_year", "").strip()
     semester_text = request.form.get("semester", "").strip()
-    if not all([class_code, department, section, academic_year, semester_text]):
-        flash("Complete all class fields before saving.", "error")
+    semester_start_date = request.form.get("semester_start_date", "").strip()
+    try:
+        date.fromisoformat(semester_start_date)
+    except ValueError:
+        semester_start_date = ""
+    if not all([class_code, department, section, academic_year, semester_text, semester_start_date]):
+        flash("Complete all class fields, including the semester start date.", "error")
     elif any(len(value) > limit for value, limit in [(class_code, 40), (department, 80), (section, 20), (academic_year, 20)]):
         flash("One or more class fields are too long.", "error")
     else:
@@ -1280,12 +1383,12 @@ def edit_class(class_id):
                     if any(roll not in eligible_rolls for roll in assigned_rolls):
                         flash("This class cannot move to another branch while it has students registered to a different branch. Remove or correct those class assignments first.", "error")
                     else:
-                        conn.execute("UPDATE classes SET class_code=?, department=?, semester=?, section=?, academic_year=?, updated_at=? WHERE id=?",
-                                     (class_code, department, semester, section, academic_year, datetime.now().isoformat(timespec="seconds"), class_id))
+                        conn.execute("UPDATE classes SET class_code=?, department=?, semester=?, section=?, academic_year=?, semester_start_date=?, updated_at=? WHERE id=?",
+                                     (class_code, department, semester, section, academic_year, semester_start_date, datetime.now().isoformat(timespec="seconds"), class_id))
                         flash(f"Class {class_code} updated.", "success")
                 else:
-                    conn.execute("UPDATE classes SET class_code=?, department=?, semester=?, section=?, academic_year=?, updated_at=? WHERE id=?",
-                                 (class_code, department, semester, section, academic_year, datetime.now().isoformat(timespec="seconds"), class_id))
+                    conn.execute("UPDATE classes SET class_code=?, department=?, semester=?, section=?, academic_year=?, semester_start_date=?, updated_at=? WHERE id=?",
+                                 (class_code, department, semester, section, academic_year, semester_start_date, datetime.now().isoformat(timespec="seconds"), class_id))
                     flash(f"Class {class_code} updated.", "success")
         except ValueError:
             flash("Semester must be a number from 1 to 8.", "error")
@@ -1428,14 +1531,8 @@ def student_report(roll):
     if roll not in students:
         flash("Student was not found.", "error")
         return redirect(url_for("students_page"))
-    stats = student_attendance_stats(roll, 30)
-    history = []
-    for d_text in reversed(all_days()):
-        rec = load_attendance(d_text).get(roll)
-        if rec:
-            history.append({"date": d_text, "time": rec["time"], "status": rec["status"]})
-    history.reverse()
-    return render_template("student_report.html", student=students[roll], stats=stats, history=history,
+    stats = student_attendance_stats(roll)
+    return render_template("student_report.html", student=students[roll], stats=stats, history=stats["records"],
                            admin_user=session.get("admin_user", "admin"))
 
 

@@ -14,15 +14,7 @@
                             <small>CLASS WORKSPACE</small>
                         </div>
                     </div>
-                    <nav>
-                        <span class="nav-label">CLASS WORKSPACE</span>
-                        <a class="active" href="{{ url_for('class_dashboard',class_id=class_record.id) }}">▦ Overview</a>
-                        <a href="{{ url_for('class_students',class_id=class_record.id) }}">♙ Students</a>
-                        <a href="{{ url_for('class_timetable',class_id=class_record.id) }}">◷ Timetable</a>
-                        <a href="{{ url_for('class_attendance_page',class_id=class_record.id) }}">✓ Attendance & reports</a>
-                        
-                        <a href="{{ url_for('department_management') if user_role=='hod' else url_for('lecturer_dashboard') }}">← Back</a>
-                    </nav>
+                    <nav><span class="nav-label">CLASS WORKSPACE</span><a class="active" href="{{ url_for('class_dashboard',class_id=class_record.id) }}">Overview</a><a href="{{ url_for('class_students',class_id=class_record.id) }}">Students</a>{% if user_role == 'hod' %}<a href="{{ url_for('class_subjects',class_id=class_record.id) }}">Subjects</a>{% endif %}<a href="{{ url_for('class_timetable',class_id=class_record.id) }}">Timetable</a><a href="{{ url_for('class_attendance_page',class_id=class_record.id) }}">Attendance & reports</a><a href="{{ url_for('department_management') if user_role=='hod' else url_for('lecturer_dashboard') }}">Back</a></nav>
                     <div class="side-bottom">
                         <span class="online"></span>
                         <div><b>Local system</b><small>{{ admin_user }}</small></div>

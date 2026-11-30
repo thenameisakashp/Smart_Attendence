@@ -59,7 +59,7 @@ This build keeps the original Python/Tkinter face-registration tool and OpenCV Y
 
 ## Recommended first-time workflow
 
-1. **Departments & classes:** Create the department, then create a class such as `CSE-4-A`.
+1. **Departments & classes:** Create the department, then create a class such as `CSE-4-A`. Set the semester start date; student reports use this date for semester-to-date attendance.
 2. **Students:** Open the class, select **Students**, and use **Register student / capture face**. The existing Tkinter Student Manager opens on the same computer. Choose the matching mirrored class in its class selector and complete registration.
 3. Return to the class Students page and refresh. New students registered through the dashboard are assigned to the matching class automatically. Use **Assign student** for existing or unmapped records.
 4. **Subjects:** Create subjects in the class workspace, or import a timetable that creates/updates subjects.
@@ -106,7 +106,7 @@ Runtime databases, biometric data, timetables, and attendance CSVs are stored un
 
 - `users` - HOD and lecturer accounts (id, username, password_hash, role, display_name, is_active)
 - `departments` - Engineering departments (code, name, description)
-- `classes` - Classes with code, department, semester, section, academic_year
+- `classes` - Classes with code, department, semester, section, academic_year, and semester_start_date
 - `class_students` - Many-to-many linking students to classes
 - `subjects` - Subjects per class (code, name)
 - `lecturer_assignments` - Link lecturers to classes and optional subjects

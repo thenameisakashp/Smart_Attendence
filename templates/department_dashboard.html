@@ -10,14 +10,7 @@
 <div class="layout">
     <aside class="sidebar">
         <div class="brand"><span class="brand-icon">SA</span><div><b>Smart Attendance</b><small>DEPARTMENT WORKSPACE</small></div></div>
-        <nav>
-            <span class="nav-label">WORKSPACE</span>
-            <a href="{{ url_for('index') }}">▦ Main dashboard</a>
-            <a class="active" href="{{ url_for('department_dashboard', department_id=department.id) }}">▤ {{ department.code }}</a>
-            <a href="{{ url_for('class_management', department_id=department.id) }}">▦ Classes</a>
-            <a href="{{ url_for('students_page', branch=department.code) }}">♙ Students</a>
-            <a href="{{ url_for('timetable_page', department_id=department.id) }}">◷ Timetable</a>
-        </nav>
+        <nav><span class="nav-label">WORKSPACE</span><a href="{{ url_for('index') }}">Dashboard</a><a class="active" href="{{ url_for('department_dashboard', department_id=department.id) }}">{{ department.code }}</a><a href="{{ url_for('class_management', department_id=department.id) }}">Classes</a><a href="{{ url_for('students_page', branch=department.code) }}">Students</a><a href="{{ url_for('lecturers_page') }}">Lecturers</a><a href="{{ url_for('timetable_page', department_id=department.id) }}">Timetable</a></nav>
         <div class="side-bottom"><span class="online"></span><div><b>Local system</b><small>{{ admin_user }}</small></div><form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" type="submit">Log out</button></form></div>
     </aside>
     <main class="main">
