@@ -1958,11 +1958,60 @@ def class_attendance_page(class_id):
             allowed_subjects = {r[0] for r in conn.execute("SELECT subject_id FROM lecturer_assignments WHERE user_id=? AND class_id=? AND subject_id IS NOT NULL", (session["user_id"], class_id))}
         if not class_wide:
             subjects = [s for s in subjects if s["id"] in allowed_subjects]
+    selected_date = request.args.get("date", "").strip()
+    if selected_date:
+        try:
+            date.fromisoformat(selected_date)
+        except ValueError:
+            selected_date = ""
+    date_from = request.args.get("from", "").strip()
+    date_to = request.args.get("to", "").strip()
+    for key, value in (("from", date_from), ("to", date_to)):
+        if value:
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                if key == "from":
+                    date_from = ""
+                else:
+                    date_to = ""
+    selected_day = request.args.get("day", "").strip().title()
+    valid_days = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    if selected_day not in valid_days:
+        selected_day = ""
+    selected_subject = request.args.get("subject", "").strip()
+    try:
+        selected_subject_id = int(selected_subject) if selected_subject else None
+    except ValueError:
+        selected_subject_id = None
+    if selected_subject_id not in {s["id"] for s in subjects}:
+        selected_subject_id = None
+    selected_subject = str(selected_subject_id) if selected_subject_id else ""
+
+    session_filters = ["a.class_id=?"]
+    session_params = [class_id]
+    if selected_date:
+        session_filters.append("a.session_date=?")
+        session_params.append(selected_date)
+    if date_from:
+        session_filters.append("a.session_date>=?")
+        session_params.append(date_from)
+    if date_to:
+        session_filters.append("a.session_date<=?")
+        session_params.append(date_to)
+    if selected_day:
+        session_filters.append("strftime('%w',a.session_date)=?")
+        session_params.append(str((valid_days.index(selected_day) + 1) % 7))
+    if selected_subject_id:
+        session_filters.append("a.subject_id=?")
+        session_params.append(selected_subject_id)
+    session_where = " AND ".join(session_filters)
+
     with db() as conn:
-        sessions = conn.execute("""SELECT a.*,s.code AS subject_code,s.name AS subject_name,
+        sessions = conn.execute(f"""SELECT a.*,strftime('%w',a.session_date) AS weekday_number,s.code AS subject_code,s.name AS subject_name,
             (SELECT COUNT(*) FROM attendance_records r WHERE r.session_id=a.id AND r.status IN ('Present','Late')) AS present_count
-            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id WHERE a.class_id=?
-            ORDER BY a.session_date DESC,a.start_time DESC LIMIT 100""", (class_id,)).fetchall()
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id WHERE {session_where}
+            ORDER BY a.session_date DESC,a.start_time DESC LIMIT 500""", session_params).fetchall()
         if session.get("role") == "lecturer":
             class_wide = conn.execute("SELECT 1 FROM lecturer_assignments WHERE user_id=? AND class_id=? AND subject_id IS NULL", (session["user_id"], class_id)).fetchone()
             if not class_wide:
@@ -1973,9 +2022,25 @@ def class_attendance_page(class_id):
     with db() as conn:
         for subj in subjects:
             # Get all completed sessions for this subject in this class
-            subj_sessions = conn.execute("""SELECT a.id FROM attendance_sessions a
-                WHERE a.class_id=? AND a.subject_id=? AND a.status='completed' ORDER BY a.session_date DESC""",
-                (class_id, subj["id"])).fetchall()
+            history_filters = ["a.class_id=?", "a.subject_id=?", "a.status='completed'"]
+            history_params = [class_id, subj["id"]]
+            if selected_date:
+                history_filters.append("a.session_date=?")
+                history_params.append(selected_date)
+            if date_from:
+                history_filters.append("a.session_date>=?")
+                history_params.append(date_from)
+            if date_to:
+                history_filters.append("a.session_date<=?")
+                history_params.append(date_to)
+            if selected_day:
+                history_filters.append("strftime('%w',a.session_date)=?")
+                history_params.append(str((valid_days.index(selected_day) + 1) % 7))
+            if selected_subject_id and selected_subject_id != subj["id"]:
+                continue
+            subj_sessions = conn.execute(f"""SELECT a.id FROM attendance_sessions a
+                WHERE {' AND '.join(history_filters)} ORDER BY a.session_date DESC""",
+                history_params).fetchall()
             if not subj_sessions:
                 continue
             session_ids = [s["id"] for s in subj_sessions]
@@ -2011,6 +2076,8 @@ def class_attendance_page(class_id):
             })
     return render_template("class_attendance.html", class_record=class_record, subjects=subjects, sessions=sessions,
                            subject_history=subject_history,
+                           selected_date=selected_date, date_from=date_from, date_to=date_to, selected_day=selected_day,
+                           selected_subject=selected_subject,
                            admin_user=session.get("username", "user"), load_students=load_students)
 
 
