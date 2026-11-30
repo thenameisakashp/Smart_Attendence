@@ -71,7 +71,7 @@ def main(session_id: int, class_id: int) -> int:
     with connect() as conn:
         session_row = conn.execute("""SELECT a.*,c.class_code,s.name AS subject_name
             FROM attendance_sessions a JOIN classes c ON c.id=a.class_id
-            JOIN subjects s ON s.id=a.subject_id WHERE a.id=? AND a.class_id=?""",
+            JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id WHERE a.id=? AND a.class_id=?""",
             (session_id, class_id)).fetchone()
         if not session_row:
             raise ValueError("Attendance session/class combination was not found.")

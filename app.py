@@ -1,9 +1,9 @@
-﻿from flask import Flask, render_template, request, Response, redirect, url_for, flash, session, jsonify, send_file
+from flask import Flask, render_template, request, Response, redirect, url_for, flash, session, jsonify, send_file
 from pathlib import Path
 from datetime import datetime, date, timedelta
 from functools import wraps
 from contextlib import contextmanager
-import csv, json, io, os, sqlite3, subprocess, sys, calendar, secrets, time
+import csv, json, io, os, sqlite3, subprocess, sys, calendar, secrets, time, re
 import hmac
 from werkzeug.security import generate_password_hash, check_password_hash
 from collections import defaultdict
@@ -39,6 +39,7 @@ else:
     app.secret_key = SECRET_FILE.read_text(encoding="utf-8").strip()
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 
 
 @app.before_request
@@ -57,6 +58,17 @@ def csrf_token():
         token = secrets.token_urlsafe(32)
         session["_csrf_token"] = token
     return token
+
+
+def password_meets_policy(password):
+    """Require six characters with upper/lowercase, a digit, and a symbol."""
+    return (
+        len(password) >= 6
+        and re.search(r"[A-Z]", password) is not None
+        and re.search(r"[a-z]", password) is not None
+        and re.search(r"[0-9]", password) is not None
+        and re.search(r"[^A-Za-z0-9\s]", password) is not None
+    )
 
 
 @app.context_processor
@@ -337,6 +349,34 @@ def class_access_required(fn):
     return wrapped
 
 
+def lecturer_subject_scope(class_id):
+    """Return assigned subject IDs, or None when the user may access the whole class."""
+    if session.get("role") != "lecturer":
+        return None
+    with db() as conn:
+        class_wide = conn.execute(
+            "SELECT 1 FROM lecturer_assignments WHERE user_id=? AND class_id=? AND subject_id IS NULL LIMIT 1",
+            (session.get("user_id"), class_id),
+        ).fetchone()
+        if class_wide:
+            return None
+        return {row[0] for row in conn.execute(
+            "SELECT subject_id FROM lecturer_assignments WHERE user_id=? AND class_id=? AND subject_id IS NOT NULL",
+            (session.get("user_id"), class_id),
+        )}
+
+
+def subject_scope_clause(column, allowed_subject_ids):
+    """Build a safe SQL suffix for a known subject-id column."""
+    if allowed_subject_ids is None:
+        return "", []
+    if not allowed_subject_ids:
+        return " AND 1=0", []
+    ids = sorted(allowed_subject_ids)
+    placeholders = ",".join("?" for _ in ids)
+    return f" AND {column} IN ({placeholders})", ids
+
+
 def load_students():
     """Face-enrolled students are read-only here to protect the recognition file."""
     students = {}
@@ -373,13 +413,21 @@ def registered_student_rolls_for_department(department):
         return set()
     legacy = None
     try:
+        branch_names = {str(department).strip()}
+        with db() as conn:
+            branch = conn.execute("SELECT code,name FROM departments WHERE upper(trim(code))=upper(trim(?)) OR upper(trim(name))=upper(trim(?)) LIMIT 1",
+                                  (department, department)).fetchone()
+        if branch:
+            branch_names.update((branch["code"].strip(), branch["name"].strip()))
         legacy = sqlite3.connect(LEGACY_ATTENDANCE_DB, timeout=3)
-        rows = legacy.execute("""SELECT st.roll_number
+        placeholders = ",".join("?" for _ in branch_names)
+        rows = legacy.execute(f"""SELECT DISTINCT st.roll_number
             FROM students st
             JOIN sections sec ON sec.id=st.section_id
             JOIN academic_levels al ON al.id=sec.academic_level_id
             JOIN courses co ON co.id=al.course_id
-            WHERE st.is_active=1 AND upper(trim(co.name))=upper(trim(?))""", (department,)).fetchall()
+            WHERE st.is_active=1 AND upper(trim(co.name)) IN ({placeholders})""",
+            tuple(value.upper() for value in branch_names)).fetchall()
         return {str(row[0]) for row in rows}
     except sqlite3.Error:
         return set()
@@ -489,7 +537,7 @@ def class_attendance_summaries(day_text):
             sessions = conn.execute("""SELECT a.id,a.class_id,a.subject_id,a.session_date,a.start_time,a.end_time,
                 a.status,c.class_code,c.department,s.code AS subject_code,s.name AS subject_name
                 FROM attendance_sessions a JOIN classes c ON c.id=a.class_id
-                JOIN subjects s ON s.id=a.subject_id WHERE a.session_date=?
+                JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id WHERE a.session_date=?
                 ORDER BY c.class_code,a.start_time,s.code""", (day_text,)).fetchall()
             for session_row in sessions:
                 roster = conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll",
@@ -664,7 +712,7 @@ def student_attendance_stats(roll):
                     c.class_code,s.code AS subject,r.status AS record_status,r.marked_at
                 FROM attendance_sessions a
                 JOIN classes c ON c.id=a.class_id
-                JOIN subjects s ON s.id=a.subject_id
+                JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
                 LEFT JOIN attendance_records r ON r.session_id=a.id AND r.roll=?
                 WHERE a.class_id IN ({placeholders}) AND a.status='completed'
                 ORDER BY a.session_date,a.start_time""", (roll, *web_class_ids)).fetchall()
@@ -767,8 +815,8 @@ def setup():
             error = "Enter the college name, your name, and a username."
         elif len(institution_name) > 160 or len(institution_code) > 32 or len(username) > 80 or len(display_name) > 120:
             error = "One or more fields are too long."
-        elif len(password) < 12:
-            error = "Use a password with at least 12 characters."
+        elif not password_meets_policy(password):
+            error = "Password must be at least 6 characters and include uppercase and lowercase letters, a number, and a special character."
         elif password != confirm:
             error = "Passwords do not match."
         else:
@@ -806,6 +854,41 @@ def login():
     return render_template("login.html", error=error, has_users=has_users)
 
 
+@app.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    """Let an HOD verify their credentials before resetting an account password."""
+    error = None
+    if request.method == "POST":
+        target_username = request.form.get("target_username", "").strip()
+        hod_username = request.form.get("hod_username", "").strip()
+        hod_password = request.form.get("hod_password", "")
+        new_password = request.form.get("new_password", "")
+        confirm_password = request.form.get("confirm_password", "")
+
+        if not target_username or not hod_username or not hod_password:
+            error = "Enter the account username and HOD verification details."
+        elif not password_meets_policy(new_password):
+            error = "New password must be at least 6 characters and include uppercase and lowercase letters, a number, and a special character."
+        elif new_password != confirm_password:
+            error = "The new passwords do not match."
+        else:
+            with db() as conn:
+                hod = conn.execute("SELECT * FROM users WHERE username=? AND role='hod'", (hod_username,)).fetchone()
+                target = conn.execute("SELECT id,username,is_active FROM users WHERE username=?", (target_username,)).fetchone()
+                if not hod or not hod["is_active"] or not check_password_hash(hod["password_hash"], hod_password):
+                    error = "HOD verification failed. Check the HOD username and current password."
+                elif not target or not target["is_active"]:
+                    error = "That active account could not be found."
+                else:
+                    conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                                 (generate_password_hash(new_password), target["id"]))
+            if not error:
+                audit("password_reset", "user", target["username"], f"Verified by HOD {hod['username']}")
+                flash("Password reset successfully. Sign in with the new password.", "success")
+                return redirect(url_for("login"))
+    return render_template("reset_password.html", error=error)
+
+
 @app.post("/logout")
 @login_required
 def logout():
@@ -820,7 +903,7 @@ def lecturer_dashboard():
         assignments = conn.execute("""SELECT c.id AS class_id,c.class_code,c.department,c.semester,c.section,c.academic_year,
             s.name AS subject_name,s.code AS subject_code
             FROM lecturer_assignments la JOIN classes c ON c.id=la.class_id
-            LEFT JOIN subjects s ON s.id=la.subject_id WHERE la.user_id=?
+            LEFT JOIN subjects s ON s.id=la.subject_id AND s.class_id=la.class_id WHERE la.user_id=?
             ORDER BY c.department,c.semester,c.section,s.name""", (session["user_id"],)).fetchall()
     return render_template("lecturer_dashboard.html", display_name=session.get("display_name", "Lecturer"),
                            username=session.get("username", ""), assignments=assignments)
@@ -973,7 +1056,7 @@ def _build_lecture_rows(selected_date):
                 u.username AS lecturer_username
             FROM timetable_entries t
             JOIN classes c ON c.id = t.class_id
-            JOIN subjects s ON s.id = t.subject_id
+            JOIN subjects s ON s.id = t.subject_id AND s.class_id = t.class_id
             LEFT JOIN lecturer_assignments la ON la.class_id = c.id AND la.subject_id = s.id
             LEFT JOIN users u ON u.id = la.user_id AND u.role = 'lecturer'
             WHERE t.day_of_week = ? AND t.is_active = 1
@@ -988,7 +1071,7 @@ def _build_lecture_rows(selected_date):
                    c.class_code, s.code AS subject_code, s.name AS subject_name
             FROM attendance_sessions a
             JOIN classes c ON c.id = a.class_id
-            JOIN subjects s ON s.id = a.subject_id
+            JOIN subjects s ON s.id = a.subject_id AND s.class_id = a.class_id
             LEFT JOIN users u ON u.id = a.started_by_user_id
             WHERE a.session_date = ? AND a.status IN ('running', 'scheduled')
         """, (selected_date,)).fetchall()
@@ -1118,10 +1201,16 @@ def department_management():
         else:
             try:
                 with db() as conn:
-                    conn.execute("INSERT INTO departments(code,name,description,created_at) VALUES(?,?,?,?)",
-                                 (code, name, description, datetime.now().isoformat(timespec="seconds")))
-                flash(f"Department {code} created.", "success")
-                return redirect(url_for("department_management"))
+                    identities = {code.strip().casefold(), name.strip().casefold()}
+                    conflicts = conn.execute("SELECT code,name FROM departments").fetchall()
+                    if any(identities & {row["code"].strip().casefold(), row["name"].strip().casefold()}
+                           for row in conflicts):
+                        flash("Department code or name conflicts with another department. Use unique values.", "error")
+                    else:
+                        conn.execute("INSERT INTO departments(code,name,description,created_at) VALUES(?,?,?,?)",
+                                     (code, name, description, datetime.now().isoformat(timespec="seconds")))
+                        flash(f"Department {code} created.", "success")
+                        return redirect(url_for("department_management"))
             except sqlite3.IntegrityError:
                 flash("That department code already exists.", "error")
     with db() as conn:
@@ -1168,17 +1257,24 @@ def edit_department(department_id):
     else:
         try:
             with db() as conn:
-                old = conn.execute("SELECT code FROM departments WHERE id=?", (department_id,)).fetchone()
+                old = conn.execute("SELECT code,name FROM departments WHERE id=?", (department_id,)).fetchone()
                 if not old:
                     flash("Department not found.", "error")
                 else:
-                    old_code = old["code"]
-                    conn.execute("UPDATE departments SET code=?, name=?, description=? WHERE id=?",
-                                 (code, name, description, department_id))
-                    if old_code.casefold() != code.casefold():
-                        conn.execute("UPDATE classes SET department=?, updated_at=? WHERE upper(department)=upper(?)",
-                                     (code, datetime.now().isoformat(timespec="seconds"), old_code))
-                    flash("Department updated.", "success")
+                    identities = {code.strip().casefold(), name.strip().casefold()}
+                    conflicts = conn.execute("SELECT code,name FROM departments WHERE id<>?", (department_id,)).fetchall()
+                    if any(identities & {row["code"].strip().casefold(), row["name"].strip().casefold()}
+                           for row in conflicts):
+                        flash("Department code or name conflicts with another department. Use unique values.", "error")
+                    else:
+                        old_code, old_name = old["code"], old["name"]
+                        conn.execute("UPDATE departments SET code=?, name=?, description=? WHERE id=?",
+                                     (code, name, description, department_id))
+                        old_identifiers = {old_code.strip().upper(), old_name.strip().upper()}
+                        placeholders = ",".join("?" for _ in old_identifiers)
+                        conn.execute(f"UPDATE classes SET department=?, updated_at=? WHERE upper(trim(department)) IN ({placeholders})",
+                                     (code, datetime.now().isoformat(timespec="seconds"), *old_identifiers))
+                        flash("Department updated.", "success")
         except sqlite3.IntegrityError:
             flash("That department code is already in use.", "error")
     return redirect(url_for("department_management"))
@@ -1249,6 +1345,8 @@ def class_management(department_id):
 @app.get("/classes/<int:class_id>")
 @class_access_required
 def class_dashboard(class_id):
+    allowed_subject_ids = lecturer_subject_scope(class_id)
+    recent_scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -1261,8 +1359,9 @@ def class_dashboard(class_id):
 
         # Build recent attendance activity for this class
         recent_sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
-            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
-            WHERE a.class_id=? ORDER BY a.session_date DESC, a.start_time DESC LIMIT 10""", (class_id,)).fetchall()
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
+            WHERE a.class_id=?""" + recent_scope_sql + " ORDER BY a.session_date DESC, a.start_time DESC LIMIT 10",
+            (class_id, *scope_params)).fetchall()
 
         recent_activity = []
         for s_row in recent_sessions:
@@ -1282,17 +1381,21 @@ def class_dashboard(class_id):
             })
 
         # Aggregate statistics
-        total_sessions = conn.execute("SELECT COUNT(*) FROM attendance_sessions WHERE class_id=? AND status='completed'", (class_id,)).fetchone()[0]
+        total_sessions = conn.execute("SELECT COUNT(*) FROM attendance_sessions WHERE class_id=? AND status='completed'" +
+                                      subject_scope_clause("subject_id", allowed_subject_ids)[0],
+                                      (class_id, *scope_params)).fetchone()[0]
         total_present = 0
         total_absent = 0
         if total_sessions > 0:
-            total_present = conn.execute("SELECT COUNT(*) FROM attendance_records r JOIN attendance_sessions s ON s.id=r.session_id WHERE s.class_id=? AND s.status='completed' AND r.status IN ('Present', 'Late')", (class_id,)).fetchone()[0]
-            total_records = conn.execute("SELECT COUNT(*) FROM attendance_records r JOIN attendance_sessions s ON s.id=r.session_id WHERE s.class_id=? AND s.status='completed'", (class_id,)).fetchone()[0]
-            total_absent = total_records - total_present
+            records_scope_sql, _ = subject_scope_clause("s.subject_id", allowed_subject_ids)
+            total_present = conn.execute("SELECT COUNT(*) FROM attendance_records r JOIN attendance_sessions s ON s.id=r.session_id WHERE s.class_id=? AND s.status='completed' AND r.status IN ('Present', 'Late')" + records_scope_sql, (class_id, *scope_params)).fetchone()[0]
+            total_absent = max(0, student_count * total_sessions - total_present)
         overall_stats = {"total_sessions": total_sessions, "total_present": total_present, "total_absent": total_absent, "total_students": student_count}
 
     class_schedule = [row for row in _build_lecture_rows(date.today().isoformat())
                       if row["class_id"] == class_id]
+    if allowed_subject_ids is not None:
+        class_schedule = [row for row in class_schedule if row["subject_id"] in allowed_subject_ids]
 
     return render_template("class_dashboard.html", class_record=class_record, department=department,
                            student_count=student_count, admin_user=session.get("username", "hod"),
@@ -1653,8 +1756,10 @@ def lecturers_page():
             username = request.form.get("username", "").strip()
             display_name = request.form.get("display_name", "").strip()
             password = request.form.get("password", "")
-            if not username or not display_name or len(username) > 80 or len(display_name) > 120 or len(password) < 12:
-                flash("Enter a username/name and a password of at least 12 characters.", "error")
+            if not username or not display_name or len(username) > 80 or len(display_name) > 120:
+                flash("Enter a valid username and full name.", "error")
+            elif not password_meets_policy(password):
+                flash("Password must be at least 6 characters and include uppercase and lowercase letters, a number, and a special character.", "error")
             else:
                 try:
                     with db() as conn:
@@ -1696,7 +1801,7 @@ def lecturers_page():
         subjects = conn.execute("SELECT id,class_id,code,name FROM subjects ORDER BY name").fetchall()
         assignments = conn.execute("""SELECT la.id,u.display_name,u.username,c.class_code,s.code AS subject_code,s.name AS subject_name
             FROM lecturer_assignments la JOIN users u ON u.id=la.user_id JOIN classes c ON c.id=la.class_id
-            LEFT JOIN subjects s ON s.id=la.subject_id ORDER BY u.display_name,c.class_code,s.name""").fetchall()
+            LEFT JOIN subjects s ON s.id=la.subject_id AND s.class_id=la.class_id ORDER BY u.display_name,c.class_code,s.name""").fetchall()
     return render_template("lecturers.html", lecturers=lecturers, classes=classes, subjects=subjects,
                            assignments=assignments, admin_user=session.get("username", "hod"))
 
@@ -1886,13 +1991,13 @@ def timetable_page():
     with db() as conn:
         if department:
             entries = conn.execute("""SELECT t.*,c.class_code,s.code AS subject_code,s.name AS subject_name
-                FROM timetable_entries t JOIN classes c ON c.id=t.class_id JOIN subjects s ON s.id=t.subject_id
+                FROM timetable_entries t JOIN classes c ON c.id=t.class_id JOIN subjects s ON s.id=t.subject_id AND s.class_id=t.class_id
                 WHERE upper(c.department)=upper(?) OR upper(c.department)=upper(?)
                 ORDER BY CASE t.day_of_week WHEN 'Monday' THEN 1 WHEN 'Tuesday' THEN 2 WHEN 'Wednesday' THEN 3 WHEN 'Thursday' THEN 4 WHEN 'Friday' THEN 5 WHEN 'Saturday' THEN 6 ELSE 7 END,t.start_time,c.class_code""",
                 (department["code"], department["name"])).fetchall()
         else:
             entries = conn.execute("""SELECT t.*,c.class_code,s.code AS subject_code,s.name AS subject_name
-                FROM timetable_entries t JOIN classes c ON c.id=t.class_id JOIN subjects s ON s.id=t.subject_id
+                FROM timetable_entries t JOIN classes c ON c.id=t.class_id JOIN subjects s ON s.id=t.subject_id AND s.class_id=t.class_id
                 ORDER BY CASE t.day_of_week WHEN 'Monday' THEN 1 WHEN 'Tuesday' THEN 2 WHEN 'Wednesday' THEN 3 WHEN 'Thursday' THEN 4 WHEN 'Friday' THEN 5 WHEN 'Saturday' THEN 6 ELSE 7 END,t.start_time,c.class_code""").fetchall()
     return render_template("timetable.html", entries=entries, department=department,
                            admin_user=session.get("username", "hod"))
@@ -1904,7 +2009,7 @@ def class_timetable(class_id):
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         entries = conn.execute("""SELECT t.*,s.code AS subject_code,s.name AS subject_name FROM timetable_entries t
-            JOIN subjects s ON s.id=t.subject_id WHERE t.class_id=? ORDER BY CASE t.day_of_week WHEN 'Monday' THEN 1 WHEN 'Tuesday' THEN 2 WHEN 'Wednesday' THEN 3 WHEN 'Thursday' THEN 4 WHEN 'Friday' THEN 5 WHEN 'Saturday' THEN 6 ELSE 7 END,t.start_time""", (class_id,)).fetchall()
+            JOIN subjects s ON s.id=t.subject_id AND s.class_id=t.class_id WHERE t.class_id=? ORDER BY CASE t.day_of_week WHEN 'Monday' THEN 1 WHEN 'Tuesday' THEN 2 WHEN 'Wednesday' THEN 3 WHEN 'Thursday' THEN 4 WHEN 'Friday' THEN 5 WHEN 'Saturday' THEN 6 ELSE 7 END,t.start_time""", (class_id,)).fetchall()
         if session.get("role") == "lecturer":
             all_subjects = conn.execute("SELECT 1 FROM lecturer_assignments WHERE user_id=? AND class_id=? AND subject_id IS NULL", (session["user_id"], class_id)).fetchone()
             if not all_subjects:
@@ -1917,7 +2022,16 @@ def class_timetable(class_id):
 def create_attendance_session(class_id, subject_id, session_date, start_time, end_time, source_timetable_id=None):
     now = datetime.now().isoformat(timespec="seconds")
     with db() as conn:
+        subject = conn.execute("SELECT id FROM subjects WHERE id=? AND class_id=?", (subject_id, class_id)).fetchone()
+        if not subject:
+            raise ValueError("Choose a subject that belongs to this class.")
         if source_timetable_id is not None:
+            timetable_entry = conn.execute(
+                "SELECT id FROM timetable_entries WHERE id=? AND class_id=? AND subject_id=?",
+                (source_timetable_id, class_id, subject_id),
+            ).fetchone()
+            if not timetable_entry:
+                raise ValueError("The timetable entry does not belong to this class and subject.")
             existing = conn.execute("SELECT id FROM attendance_sessions WHERE source_timetable_id=? AND session_date=?",
                                     (source_timetable_id, session_date)).fetchone()
             if existing:
@@ -2010,7 +2124,7 @@ def class_attendance_page(class_id):
     with db() as conn:
         sessions = conn.execute(f"""SELECT a.*,strftime('%w',a.session_date) AS weekday_number,s.code AS subject_code,s.name AS subject_name,
             (SELECT COUNT(*) FROM attendance_records r WHERE r.session_id=a.id AND r.status IN ('Present','Late')) AS present_count
-            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id WHERE {session_where}
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id WHERE {session_where}
             ORDER BY a.session_date DESC,a.start_time DESC LIMIT 500""", session_params).fetchall()
         if session.get("role") == "lecturer":
             class_wide = conn.execute("SELECT 1 FROM lecturer_assignments WHERE user_id=? AND class_id=? AND subject_id IS NULL", (session["user_id"], class_id)).fetchone()
@@ -2088,23 +2202,25 @@ def start_attendance_mode(class_id):
     now = datetime.now()
     session_id = None
     try:
+        allowed_subject_ids = lecturer_subject_scope(class_id)
         if mode == "scheduled":
             # Find the active timetable entry for today/now, with fallback to the next upcoming slot
             current_day = now.strftime("%A")
             current_time = now.strftime("%H:%M")
             with db() as conn:
+                subject_sql, subject_params = subject_scope_clause("t.subject_id", allowed_subject_ids)
                 timetable = conn.execute(
                     """SELECT t.id, t.subject_id, t.start_time, t.end_time FROM timetable_entries t
-                    WHERE t.class_id=? AND t.day_of_week=? AND t.start_time<=? AND t.end_time>=?""",
-                    (class_id, current_day, current_time, current_time)
+                    WHERE t.class_id=? AND t.day_of_week=? AND t.start_time<=? AND t.end_time>=?""" + subject_sql,
+                    (class_id, current_day, current_time, current_time, *subject_params)
                 ).fetchone()
                 if not timetable:
                     # Fallback: find the next upcoming session today
                     timetable = conn.execute(
                         """SELECT t.id, t.subject_id, t.start_time, t.end_time FROM timetable_entries t
-                        WHERE t.class_id=? AND t.day_of_week=? AND t.start_time>?
-                        ORDER BY t.start_time ASC LIMIT 1""",
-                        (class_id, current_day, current_time)
+                        WHERE t.class_id=? AND t.day_of_week=? AND t.start_time>?""" + subject_sql + " " +
+                        """ORDER BY t.start_time ASC LIMIT 1""",
+                        (class_id, current_day, current_time, *subject_params)
                     ).fetchone()
                     if timetable:
                         flash("Starting the next upcoming scheduled session.", "info")
@@ -2123,6 +2239,8 @@ def start_attendance_mode(class_id):
         else:
             # Manual session
             subject_id = int(request.form.get("subject_id", ""))
+            if allowed_subject_ids is not None and subject_id not in allowed_subject_ids:
+                raise ValueError("You can start attendance only for your assigned subjects.")
             start = now.strftime("%H:%M")
             end = (now + timedelta(minutes=60)).strftime("%H:%M")
             session_id, _ = create_attendance_session(class_id, subject_id, now.date().isoformat(), start, end)
@@ -2153,7 +2271,7 @@ def class_session_report(class_id, session_id):
     students = load_students()
     with db() as conn:
         session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
-            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id
+            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
             WHERE a.id=? AND a.class_id=?""", (session_id, class_id)).fetchone()
         if not session_row:
             flash("Session not found.", "error")
@@ -2197,7 +2315,7 @@ def class_session_report(class_id, session_id):
 def export_class_session_csv(class_id, session_id):
     with db() as conn:
         session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
-            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id
+            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
             WHERE a.id=? AND a.class_id=?""", (session_id, class_id)).fetchone()
         if not session_row:
             flash("Session not found.", "error")
@@ -2234,10 +2352,16 @@ def export_class_session_excel(class_id, session_id):
     except ImportError:
         flash("Excel export needs openpyxl.", "error")
         return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
+    allowed_subject_ids = lecturer_subject_scope(class_id)
     with db() as conn:
         session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
-            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id
+            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
             WHERE a.id=? AND a.class_id=?""", (session_id, class_id)).fetchone()
+        if not session_row:
+            flash("Session not found.", "error")
+            return redirect(url_for("class_attendance_page", class_id=class_id))
+        if allowed_subject_ids is not None and session_row["subject_id"] not in allowed_subject_ids:
+            return render_template("forbidden.html"), 403
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         records = {r["roll"]: r for r in conn.execute("SELECT roll,status,marked_at FROM attendance_records WHERE session_id=?", (session_id,))}
     students = load_students()
@@ -2267,10 +2391,16 @@ def export_class_session_pdf(class_id, session_id):
     except ImportError:
         flash("PDF export needs reportlab.", "error")
         return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
+    allowed_subject_ids = lecturer_subject_scope(class_id)
     with db() as conn:
         session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
-            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id
+            FROM attendance_sessions a JOIN classes c ON c.id=a.class_id JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
             WHERE a.id=? AND a.class_id=?""", (session_id, class_id)).fetchone()
+        if not session_row:
+            flash("Session not found.", "error")
+            return redirect(url_for("class_attendance_page", class_id=class_id))
+        if allowed_subject_ids is not None and session_row["subject_id"] not in allowed_subject_ids:
+            return render_template("forbidden.html"), 403
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         records = {r["roll"]: r for r in conn.execute("SELECT roll,status,marked_at FROM attendance_records WHERE session_id=?", (session_id,))}
     students = load_students()
@@ -2296,6 +2426,8 @@ def export_class_session_pdf(class_id, session_id):
 @app.get("/classes/<int:class_id>/export.csv")
 @class_access_required
 def export_class_csv(class_id):
+    allowed_subject_ids = lecturer_subject_scope(class_id)
+    scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -2303,8 +2435,9 @@ def export_class_csv(class_id):
             return redirect(url_for("department_management"))
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
-            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
-            WHERE a.class_id=? AND a.status='completed' ORDER BY a.session_date DESC, a.start_time DESC""", (class_id,)).fetchall()
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
+            WHERE a.class_id=? AND a.status='completed'""" + scope_sql +
+            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *scope_params)).fetchall()
 
         # Collect all attendance records
         session_ids = [s["id"] for s in sessions]
@@ -2349,6 +2482,8 @@ def export_class_excel(class_id):
     except ImportError:
         flash("Excel export needs openpyxl.", "error")
         return redirect(url_for("class_dashboard", class_id=class_id))
+    allowed_subject_ids = lecturer_subject_scope(class_id)
+    scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -2356,8 +2491,9 @@ def export_class_excel(class_id):
             return redirect(url_for("department_management"))
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
-            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
-            WHERE a.class_id=? AND a.status='completed' ORDER BY a.session_date DESC, a.start_time DESC""", (class_id,)).fetchall()
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
+            WHERE a.class_id=? AND a.status='completed'""" + scope_sql +
+            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *scope_params)).fetchall()
 
         session_ids = [s["id"] for s in sessions]
         records = {}
@@ -2406,6 +2542,8 @@ def export_class_pdf(class_id):
     except ImportError:
         flash("PDF export needs reportlab.", "error")
         return redirect(url_for("class_dashboard", class_id=class_id))
+    allowed_subject_ids = lecturer_subject_scope(class_id)
+    scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -2413,8 +2551,9 @@ def export_class_pdf(class_id):
             return redirect(url_for("department_management"))
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
-            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id
-            WHERE a.class_id=? AND a.status='completed' ORDER BY a.session_date DESC, a.start_time DESC""", (class_id,)).fetchall()
+            FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
+            WHERE a.class_id=? AND a.status='completed'""" + scope_sql +
+            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *scope_params)).fetchall()
 
         session_ids = [s["id"] for s in sessions]
         records = {}
@@ -2518,7 +2657,7 @@ def notify_lecturers_of_stale_session(session_id):
             session_row = conn.execute("""SELECT a.*, c.class_code, s.name AS subject_name,
                 u.display_name FROM attendance_sessions a
                 JOIN classes c ON c.id=a.class_id
-                JOIN subjects s ON s.id=a.subject_id
+                JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
                 LEFT JOIN users u ON u.id=a.started_by_user_id
                 WHERE a.id=?""", (session_id,)).fetchone()
             if session_row:
@@ -2539,7 +2678,7 @@ def scheduler_tick(now=None):
     # Also catch currently ongoing classes: start_time <= now AND end_time >= now
     with db() as conn:
         entries = conn.execute("""SELECT t.*,s.name AS subject_name FROM timetable_entries t
-            JOIN subjects s ON s.id=t.subject_id WHERE t.is_active=1 AND t.day_of_week=?
+            JOIN subjects s ON s.id=t.subject_id AND s.class_id=t.class_id WHERE t.is_active=1 AND t.day_of_week=?
             AND (
                 (t.start_time <= ? AND t.start_time >= ?)  -- catch-up: started in last GRACE_MINUTES
                 OR (t.start_time <= ? AND t.end_time >= ?) -- ongoing: class is in session right now

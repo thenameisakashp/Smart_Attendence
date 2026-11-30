@@ -3,6 +3,7 @@ from getpass import getpass
 from pathlib import Path
 import sqlite3
 from datetime import datetime
+import re
 from werkzeug.security import generate_password_hash
 
 DB_PATH = Path(__file__).resolve().parent / "dataset" / "dashboard_admin.db"
@@ -13,9 +14,12 @@ def main():
         return
     username = input("Lecturer username: ").strip()
     display_name = input("Lecturer full name: ").strip()
-    password = getpass("Temporary password (12+ characters): ")
-    if not username or not display_name or len(password) < 12:
-        print("Username and name are required; password must be at least 12 characters.")
+    password = getpass("Temporary password (6+ characters, uppercase, lowercase, number, symbol): ")
+    password_ok = (len(password) >= 6 and re.search(r"[A-Z]", password)
+                   and re.search(r"[a-z]", password) and re.search(r"[0-9]", password)
+                   and re.search(r"[^A-Za-z0-9\s]", password))
+    if not username or not display_name or not password_ok:
+        print("Username and name are required; password needs 6+ characters with uppercase, lowercase, a number, and a special character.")
         return
     with sqlite3.connect(DB_PATH) as conn:
         count = conn.execute("SELECT COUNT(*) FROM users WHERE role='hod'").fetchone()[0]

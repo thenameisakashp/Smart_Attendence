@@ -26,6 +26,7 @@
                 </label>
                 <button class="button primary full">Sign in</button>
             </form>
+            <div class="login-reset-link-wrap"><a class="button ghost full login-reset-button" href="{{ url_for('reset_password') }}">Forgot password? Reset it</a></div>
             {% if not has_users %}
                 <div class="login-hint">
                     First time here? 
