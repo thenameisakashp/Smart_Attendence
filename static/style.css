@@ -90,3 +90,55 @@ details>summary:hover{color:var(--blue)}
 @media(max-width:760px){.dashboard-hero{min-height:auto}.system-status{font-size:9px;padding:8px 9px}.empty-state .button{margin-left:0}}
 
 .login-reset-link-wrap{margin-top:13px;text-align:center}.login-reset-link{display:inline-block;color:#4056c9;font-size:11px;font-weight:700;text-decoration:underline;text-underline-offset:3px}.login-reset-link:hover{color:#273a9d}
+
+/* Move Login Card to the Right */
+.login-body {
+    display: grid;
+    place-items: center end;
+    padding: 24px 7% 24px 24px;
+}
+
+/* Login Card Styling */
+.login-card {
+    width: min(100%, 440px);
+    margin: 0;
+}
+
+/* Responsive Design */
+@media (max-width: 760px) {
+    .login-body {
+        place-items: center;
+        padding: 20px;
+    }
+
+    .login-card {
+        width: 100%;
+        max-width: 440px;
+    }
+}
+
+/* Login Card - Final Right Alignment */
+.login-body {
+    display: grid;
+    place-items: center end;
+    padding: 24px 3% 24px 24px;
+}
+
+/* Compact Login Card */
+.login-card {
+    width: min(100%, 410px);
+    margin: 0;
+}
+
+/* Responsive Design */
+@media (max-width: 760px) {
+    .login-body {
+        place-items: center;
+        padding: 20px;
+    }
+
+    .login-card {
+        width: 100%;
+        max-width: 410px;
+    }
+}
