@@ -1,11 +1,12 @@
 import sqlite3
 import json
 from pathlib import Path
+from data_paths import DATA_DIR
 
 BASE_DIR = Path(__file__).resolve().parent
 
-DB_FILE = BASE_DIR / "dataset" / "smart_attendance.db"
-FEATURES_FILE = BASE_DIR / "dataset" / "face_features.json"
+DB_FILE = DATA_DIR / "smart_attendance.db"
+FEATURES_FILE = DATA_DIR / "face_features.json"
 
 print("\n========== DATABASE CHECK ==========")
 

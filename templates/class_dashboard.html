@@ -26,7 +26,7 @@
                     <div class="side-bottom">
                         <span class="online"></span>
                         <div><b>Local system</b><small>{{ admin_user }}</small></div>
-                        <form method="post" action="{{ url_for('logout') }}">
+                        <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button class="logout" type="submit">Log out</button>
                         </form>
                     </div>

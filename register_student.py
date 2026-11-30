@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 import os
+from data_paths import DATA_DIR
 import json
 
 # Model paths
@@ -8,8 +9,8 @@ DETECTOR_MODEL = "models/face_detection_yunet_2023mar.onnx"
 RECOGNIZER_MODEL = "models/face_recognition_sface_2021dec.onnx"
 
 # Dataset path
-DATASET_DIR = "dataset/students"
-FEATURES_FILE = "dataset/face_features.json"
+DATASET_DIR = str(DATA_DIR / "students")
+FEATURES_FILE = str(DATA_DIR / "face_features.json")
 
 # Create directories
 os.makedirs(DATASET_DIR, exist_ok=True)

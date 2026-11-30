@@ -27,7 +27,7 @@
         <section class="panel class-create">
             <div class="panel-head"><div><h3>Import timetable</h3><p>Required columns: day, subject_code, subject, start_time, end_time, section, room. The section must match exactly one class code or section label{% if department %} in {{ department.name }}{% endif %}.</p></div><span class="pill">CSV / XLSX</span></div>
             {% if department %}
-            <form method="post" enctype="multipart/form-data" class="upload-form">
+            <form method="post" enctype="multipart/form-data" class="upload-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="department_id" value="{{ department.id }}">
                 <label>Timetable file<input type="file" name="timetable_file" accept=".csv,.xlsx" required></label>
                 <button class="button primary">Validate & import</button>

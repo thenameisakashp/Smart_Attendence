@@ -19,9 +19,10 @@ import cv2
 import numpy as np
 
 from constants import RECOGNITION_THRESHOLD, GRACE_MINUTES, LIVENESS_PASS_THRESHOLD
+from data_paths import DATA_DIR
 
 BASE_DIR = Path(__file__).resolve().parent
-DATASET_DIR = BASE_DIR / "dataset"
+DATASET_DIR = DATA_DIR
 DB_PATH = DATASET_DIR / "dashboard_admin.db"
 FEATURES_PATH = DATASET_DIR / "face_features.json"
 DETECTOR_PATH = BASE_DIR / "models" / "face_detection_yunet_2023mar.onnx"

@@ -1,13 +1,14 @@
 import csv
 import json
 from pathlib import Path
+from data_paths import DATA_DIR
 from datetime import datetime
 
 import openpyxl
 
 
 BASE_DIR = Path(__file__).resolve().parent
-TIMETABLE_FILE = BASE_DIR / "dataset" / "timetable.json"
+TIMETABLE_FILE = DATA_DIR / "timetable.json"
 
 REQUIRED_COLUMNS = {
     "day",

@@ -8,17 +8,16 @@ from datetime import datetime
 from pathlib import Path
 from camera_utils import open_camera
 from liveness import LivenessChallenge
+from data_paths import DATA_DIR, ATTENDANCE_DIR
 
 # ---------------- CONFIGURATION ----------------
 BASE_DIR = Path(__file__).resolve().parent
-DATASET_DIR = Path(os.environ.get("SMART_ATTENDANCE_DATA_DIR", BASE_DIR / "dataset")).expanduser()
-if not DATASET_DIR.is_absolute():
-    DATASET_DIR = (BASE_DIR / DATASET_DIR).resolve()
+DATASET_DIR = DATA_DIR
 DETECTOR_MODEL = BASE_DIR / "models" / "face_detection_yunet_2023mar.onnx"
 RECOGNIZER_MODEL = BASE_DIR / "models" / "face_recognition_sface_2021dec.onnx"
 FEATURES_FILE = DATASET_DIR / "face_features.json"
 DATABASE_FILE = DATASET_DIR / "smart_attendance.db"
-ATTENDANCE_DIR = DATASET_DIR / "attendance_records"
+
 
 # Starting values only; calibrate using genuine and non-matching test faces.
 RECOGNITION_THRESHOLD = 0.45

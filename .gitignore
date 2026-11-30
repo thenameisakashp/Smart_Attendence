@@ -8,6 +8,8 @@ dataset/*.db-wal
 dataset/face_features.json
 dataset/timetable.json
 dataset/.flask_secret
-attendance_records/*.csv
+dataset/attendance_records/
+attendance_records/
+backups/
 *.log
 .env

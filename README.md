@@ -98,7 +98,7 @@ The Face Landmarker model is stored at `models/face_landmarker.task`. Install th
 
 ## Data and backup
 
-Runtime databases and biometric data are created under `dataset/`; daily CSVs are stored in `attendance_records/`. These files are intentionally excluded from source-control defaults. Back up local data securely. Do not upload real student face embeddings, biometric samples, populated databases, or attendance files to a public repository.
+Runtime databases, biometric data, timetables, and attendance CSVs are stored under one data directory (`dataset/` by default). Set `SMART_ATTENDANCE_DATA_DIR` to use another directory; the Flask app and desktop tools read the same setting. Runtime data and the `backups/` directory are excluded from new source-control commits. Back up local data securely. Do not upload real student face embeddings, biometric samples, populated databases, or attendance files to a public repository.
 
 ## Database schema
 

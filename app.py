@@ -4,10 +4,14 @@ from datetime import datetime, date, timedelta
 from functools import wraps
 from contextlib import contextmanager
 import csv, json, io, os, sqlite3, subprocess, sys, calendar, secrets, time
+import hmac
 from werkzeug.security import generate_password_hash, check_password_hash
 from collections import defaultdict
+from flask import abort
 
 import psutil
+
+from data_paths import DATA_DIR, ATTENDANCE_DIR
 
 from constants import (
     GRACE_MINUTES,
@@ -19,15 +23,9 @@ from constants import (
 
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("SMART_ATTENDANCE_DATA_DIR", BASE_DIR / "dataset")).expanduser()
-if not DATA_DIR.is_absolute():
-    DATA_DIR = (BASE_DIR / DATA_DIR).resolve()
 FEATURES_FILE = DATA_DIR / "face_features.json"
-ATTENDANCE_DIR = DATA_DIR / "attendance_records"
 DASHBOARD_DB = DATA_DIR / "dashboard_admin.db"
 LEGACY_ATTENDANCE_DB = DATA_DIR / "smart_attendance.db"
-ATTENDANCE_DIR.mkdir(parents=True, exist_ok=True)
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
 # Persist a randomly generated secret locally unless an environment secret is supplied.
@@ -41,6 +39,29 @@ else:
     app.secret_key = SECRET_FILE.read_text(encoding="utf-8").strip()
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+
+
+@app.before_request
+def protect_state_changes():
+    """Require a session-bound CSRF token on every state-changing web request."""
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        expected = session.get("_csrf_token", "")
+        supplied = request.form.get("csrf_token", "") or request.headers.get("X-CSRFToken", "")
+        if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+            abort(400, description="Invalid or missing CSRF token.")
+
+
+def csrf_token():
+    token = session.get("_csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["_csrf_token"] = token
+    return token
+
+
+@app.context_processor
+def csrf_context():
+    return {"csrf_token": csrf_token}
 
 
 @contextmanager

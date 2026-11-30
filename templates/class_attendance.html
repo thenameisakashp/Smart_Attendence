@@ -4,7 +4,7 @@
         <span class="pill">Camera on this computer</span>
     </div>
 
-    <form method="post" action="{{ url_for('start_attendance_mode', class_id=class_record.id) }}" class="attendance-options">
+    <form method="post" action="{{ url_for('start_attendance_mode', class_id=class_record.id) }}" class="attendance-options"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="radio-group" style="margin-bottom: 1.5rem;">
             <label style="display: block; margin-bottom: 0.5rem;">
                 <input type="radio" name="mode" value="scheduled" checked> <b>Scheduled Class (Timetable)</b>

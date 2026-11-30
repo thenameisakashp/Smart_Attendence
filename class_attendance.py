@@ -10,6 +10,7 @@ from pathlib import Path
 from datetime import datetime
 from camera_utils import open_camera
 from liveness import LivenessChallenge
+from data_paths import DATA_DIR
 
 
 # =====================================================
@@ -17,9 +18,7 @@ from liveness import LivenessChallenge
 # =====================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-DATASET_DIR = Path(os.environ.get("SMART_ATTENDANCE_DATA_DIR", BASE_DIR / "dataset")).expanduser()
-if not DATASET_DIR.is_absolute():
-    DATASET_DIR = (BASE_DIR / DATASET_DIR).resolve()
+DATASET_DIR = DATA_DIR
 
 DATABASE_FILE = DATASET_DIR / "smart_attendance.db"
 FEATURES_FILE = DATASET_DIR / "face_features.json"

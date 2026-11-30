@@ -5,6 +5,7 @@ import sqlite3
 import cv2
 import numpy as np
 from pathlib import Path
+from data_paths import DATA_DIR
 from datetime import datetime
 from camera_utils import open_camera
 
@@ -19,9 +20,7 @@ from database import (
 # ==================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-DATASET_DIR = Path(os.environ.get("SMART_ATTENDANCE_DATA_DIR", BASE_DIR / "dataset")).expanduser()
-if not DATASET_DIR.is_absolute():
-    DATASET_DIR = (BASE_DIR / DATASET_DIR).resolve()
+DATASET_DIR = DATA_DIR
 FEATURES_FILE = DATASET_DIR / "face_features.json"
 DASHBOARD_DATABASE_FILE = DATASET_DIR / "dashboard_admin.db"
 
