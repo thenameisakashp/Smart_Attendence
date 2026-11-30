@@ -893,7 +893,11 @@ def launch_desktop_script(script, *args, startup_wait=1.5, session_id=None):
     log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     log_path = log_dir / f"{script.stem}_{stamp}.log"
-    executable = sys.executable
+    # Always use this project's environment when available. The dashboard may
+    # itself have been started with a system Python that lacks Tk or differs
+    # from the OpenCV/MediaPipe versions used by the desktop tools.
+    project_python = BASE_DIR / ".venv" / "Scripts" / "python.exe"
+    executable = str(project_python) if project_python.is_file() else sys.executable
     creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if os.name == "nt" else 0
     with log_path.open("w", encoding="utf-8", errors="replace") as output:
         process = subprocess.Popen(

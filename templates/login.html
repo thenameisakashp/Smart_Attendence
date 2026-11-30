@@ -4,13 +4,13 @@
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>Sign in | Smart Attendance</title>
-        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='login-glass-hover-2') }}">
     </head>
     <body class="login-body">
         <main class="login-card">
             <div class="brand-icon large">SA</div>
             <div class="eyebrow">SMART ATTENDANCE SYSTEM</div>
-            <h1>GOVERNMENT ENGINEERING COLLEGE , Hassan</h1>
+            <h1>Government Engineering College<br>Hassan</h1>
             <p>Sign in with your College account.</p>
             {% if error %}
                 <div class="flash error">{{ error }}</div>
@@ -18,7 +18,7 @@
             <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <label>
                     Username
-                    <input name="username" autocomplete="username" required autofocus>
+                    <input name="username" autocomplete="username" required>
                 </label>
                 <label>
                     Password
