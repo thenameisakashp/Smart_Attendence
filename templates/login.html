@@ -15,14 +15,14 @@
             {% if error %}
                 <div class="flash error">{{ error }}</div>
             {% endif %}
-            <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <form method="post" autocomplete="off"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <label>
                     Username
-                    <input name="username" autocomplete="username" required>
+                    <input name="username" autocomplete="off" required>
                 </label>
                 <label>
                     Password
-                    <input type="password" name="password" autocomplete="current-password" required>
+                    <input type="password" name="password" autocomplete="off" required>
                 </label>
                 <button class="button primary full">Sign in</button>
             </form>
