@@ -1,12 +1,12 @@
-# Smart Attendance System — Integrated Build
+# Smart Attendance System
 
-This build keeps the original Python/Tkinter face-registration tool and OpenCV YuNet/SFace models, and connects them to a local Flask dashboard for departments, classes, class membership, subjects, lecturer access, timetable import, class attendance sessions, and reports.
+This repository combines a local Flask dashboard with legacy Tkinter student and attendance tools. It supports department/class management, class rosters, face-based attendance, timetable scheduling, lecturer access, and attendance reports. The desktop scripts and dashboard share runtime data under `dataset/` by default.
 
 ## What is connected here
 
 
 - HOD first-time setup and sign-in; passwords are hashed with Werkzeug's `generate_password_hash`.
-- HOD-managed departments and classes as admin .
+- HOD-managed departments and classes.
 - Class-specific student membership. The dashboard opens the existing Tkinter Student Manager for face registration; it does not replace it with a web registration form.
 - Before the Tkinter Student Manager opens, web classes are synchronized into its legacy SQLite class selector. A newly registered student is linked to the matching web class automatically when the mapping is available.
 - Subjects per class and lecturer account/subject assignments.
@@ -27,7 +27,7 @@ This build keeps the original Python/Tkinter face-registration tool and OpenCV Y
 - A working webcam is required. Registration and attendance now try camera indexes 0–3 with DirectShow and Media Foundation on Windows. If no device opens, check Windows Settings → Privacy & security → Camera and close other apps using it. Automatic attendance opens a camera window on the computer running `app.py`; the browser itself cannot remotely access that computer's camera through this design.
 - The timetable scheduler runs only while the local `app.py` process is running. Keep the computer awake and the app open during class times. If the camera is busy, a model is missing, or the process cannot start, check the terminal and session status.
 - The 30-minute window is a scheduler catch-up grace period and the attendance window stays open until the scheduled end plus 30 minutes. The user can finish early with **Q** or **Esc** in the camera window.
-- Glasses/cap/accessory detection is **not implemented** by YuNet/SFace alone. Do not treat these models as an accessory classifier.
+- Accessory detection is not implemented by YuNet/SFace; these models are not accessory classifiers.
 - The previous standalone daily CSV attendance workflow remains available through `attendance.py`. It is a legacy workflow alongside the new class/session workflow, not the same session database.
 - The application is configured for local use at `127.0.0.1:5000`, not public internet deployment. Review security, consent, privacy, access controls, and institutional policies before using real student biometric data.
 - Absent status in class reports is currently derived from students assigned to the class who have no Present record for that session; it is not inserted as a separate `Absent` row.
@@ -44,10 +44,10 @@ This build keeps the original Python/Tkinter face-registration tool and OpenCV Y
    python -m pip install -r requirements.txt
    ```
 
-3. Copy the required ONNX model files into `models/`:
+3. Obtain and copy the required ONNX model files into `models/`. They are **not included** in this repository (see `models/README.txt`):
    - **YuNet face detector:** `models/face_detection_yunet_2023mar.onnx`
    - **SFace face recognizer:** `models/face_recognition_sface_2021dec.onnx`
-   - **Face landmarker:** `models/face_landmarker.task`
+   The Face Landmarker task model is included at `models/face_landmarker.task`.
 4. Start the dashboard:
 
    ```powershell
@@ -119,14 +119,18 @@ Runtime databases, biometric data, timetables, and attendance CSVs are stored un
 
 The original Tkinter tools use a separate SQLite database with their own schema for students in sections, courses, and attendance records.
 
-## Validation performed for this package
+## Project layout
 
-- Python syntax compilation for the updated Flask app, liveness module, and class attendance runner.
-- Jinja parsing for the HTML templates.
-- Template endpoint-name consistency check.
+- `app.py` — Flask routes, authentication, dashboard, timetable scheduler, and reports.
+- `templates/`, `static/` — Jinja pages, styles, and dashboard assets.
+- `student_manager.py`, `register_student.py` — desktop student and face registration tools.
+- `attendance.py`, `class_attendance.py`, `class_attendance_web.py` — legacy daily and class/session attendance workflows.
+- `database.py`, `class_manager.py`, `timetable_manager.py` — desktop data and timetable utilities.
+- `camera_utils.py`, `face_detection.py`, `liveness.py` — camera, face, and liveness helpers.
+- `models/` — Face Landmarker model is included; YuNet and SFace ONNX models must be supplied separately.
+- `dataset/` — local databases, face features, timetables, attendance records, and launch logs (runtime data; do not publish).
+- `backups/` — local backups, excluded from source control.
 
-A live Flask/camera integration test could not be completed in this environment because Flask is not installed here and the ONNX model files/webcam were not supplied. Install the requirements and test on the target Windows computer before using the system for real attendance.
-
-## License.
+## License
 
 This project is provided for educational and administrative use in academic institutions. Handle student biometric data with care and ensure compliance with local privacy regulations and institutional policies.
