@@ -13,3 +13,6 @@ attendance_records/
 backups/
 *.log
 .env
+
+# Claude Code local settings
+.claude/
