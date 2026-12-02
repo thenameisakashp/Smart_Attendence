@@ -5,6 +5,7 @@ from functools import wraps
 from contextlib import contextmanager
 import csv, json, io, os, sqlite3, subprocess, sys, calendar, secrets, time, re
 import hmac
+from xml.sax.saxutils import escape
 from werkzeug.security import generate_password_hash, check_password_hash
 from collections import defaultdict
 from flask import abort
@@ -375,6 +376,54 @@ def subject_scope_clause(column, allowed_subject_ids):
     ids = sorted(allowed_subject_ids)
     placeholders = ",".join("?" for _ in ids)
     return f" AND {column} IN ({placeholders})", ids
+
+
+def attendance_date_filter(column="a.session_date"):
+    """Build a validated optional date range for attendance list queries."""
+    start_date = request.args.get("start_date", "").strip()
+    end_date = request.args.get("end_date", "").strip()
+    try:
+        if start_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_date):
+            date.fromisoformat(start_date)
+        elif start_date:
+            raise ValueError
+        if end_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date):
+            date.fromisoformat(end_date)
+        elif end_date:
+            raise ValueError
+    except ValueError:
+        abort(400, description="Dates must use the YYYY-MM-DD format.")
+    if start_date and end_date and start_date > end_date:
+        abort(400, description="The start date must be on or before the end date.")
+
+    clauses, params = [], []
+    if start_date:
+        clauses.append(f" AND {column} >= ?")
+        params.append(start_date)
+    if end_date:
+        clauses.append(f" AND {column} <= ?")
+        params.append(end_date)
+    return "".join(clauses), params, start_date, end_date
+
+
+def _date_range_label(start_date, end_date):
+    if start_date and end_date:
+        return f"{start_date} to {end_date}"
+    if start_date:
+        return f"From {start_date} onward"
+    if end_date:
+        return f"Through {end_date}"
+    return "All dates"
+
+
+def _date_range_filename(start_date, end_date):
+    if not start_date and not end_date:
+        return "_all_dates"
+    if start_date and end_date:
+        return f"_{start_date}_to_{end_date}"
+    if start_date:
+        return f"_from_{start_date}"
+    return f"_through_{end_date}"
 
 
 def load_students():
@@ -1347,6 +1396,7 @@ def class_management(department_id):
 def class_dashboard(class_id):
     allowed_subject_ids = lecturer_subject_scope(class_id)
     recent_scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
+    date_sql, date_params, start_date, end_date = attendance_date_filter("a.session_date")
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -1381,16 +1431,28 @@ def class_dashboard(class_id):
             })
 
         # Aggregate statistics
-        total_sessions = conn.execute("SELECT COUNT(*) FROM attendance_sessions WHERE class_id=? AND status='completed'" +
-                                      subject_scope_clause("subject_id", allowed_subject_ids)[0],
-                                      (class_id, *scope_params)).fetchone()[0]
-        total_present = 0
-        total_absent = 0
+        total_sessions = conn.execute("SELECT COUNT(*) FROM attendance_sessions a WHERE a.class_id=? AND a.status='completed'" +
+                                      date_sql + subject_scope_clause("a.subject_id", allowed_subject_ids)[0],
+                                      (class_id, *date_params, *scope_params)).fetchone()[0]
+        status_counts = {}
         if total_sessions > 0:
             records_scope_sql, _ = subject_scope_clause("s.subject_id", allowed_subject_ids)
-            total_present = conn.execute("SELECT COUNT(*) FROM attendance_records r JOIN attendance_sessions s ON s.id=r.session_id WHERE s.class_id=? AND s.status='completed' AND r.status IN ('Present', 'Late')" + records_scope_sql, (class_id, *scope_params)).fetchone()[0]
-            total_absent = max(0, student_count * total_sessions - total_present)
-        overall_stats = {"total_sessions": total_sessions, "total_present": total_present, "total_absent": total_absent, "total_students": student_count}
+            records_date_sql, _, _, _ = attendance_date_filter("s.session_date")
+            status_rows = conn.execute("""SELECT r.status, COUNT(*) AS count
+                FROM attendance_records r
+                JOIN attendance_sessions s ON s.id=r.session_id
+                JOIN class_students cs ON cs.class_id=s.class_id AND cs.roll=r.roll
+                WHERE s.class_id=? AND s.status='completed'""" + records_date_sql + records_scope_sql +
+                " GROUP BY r.status", (class_id, *date_params, *scope_params)).fetchall()
+            status_counts = {row["status"].casefold(): row["count"] for row in status_rows}
+        total_present = status_counts.get("present", 0) + status_counts.get("late", 0)
+        total_absent = status_counts.get("absent", 0)
+        total_excused = status_counts.get("excused", 0)
+        marked_count = sum(status_counts.get(status, 0) for status in ("present", "late", "absent", "excused"))
+        total_unmarked = max(0, student_count * total_sessions - marked_count)
+        overall_stats = {"total_sessions": total_sessions, "total_present": total_present,
+                         "total_absent": total_absent, "total_excused": total_excused,
+                         "total_unmarked": total_unmarked, "total_students": student_count}
 
     class_schedule = [row for row in _build_lecture_rows(date.today().isoformat())
                       if row["class_id"] == class_id]
@@ -1400,7 +1462,8 @@ def class_dashboard(class_id):
     return render_template("class_dashboard.html", class_record=class_record, department=department,
                            student_count=student_count, admin_user=session.get("username", "hod"),
                            user_role=session.get("role", "hod"), class_schedule=class_schedule,
-                           recent_activity=recent_activity, overall_stats=overall_stats)
+                           recent_activity=recent_activity, overall_stats=overall_stats,
+                           start_date=start_date, end_date=end_date)
 
 
 @app.route("/classes/<int:class_id>/students", methods=["GET", "POST"])
@@ -1643,6 +1706,128 @@ def student_report(roll):
                            admin_user=session.get("admin_user", "admin"))
 
 
+def _spreadsheet_safe(value):
+    """Keep untrusted text from being evaluated as a formula by spreadsheet apps."""
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
+def _ordered_attendance_rows(headers, rows):
+    """Put students who attended at the top while preserving order within each status."""
+    status_index = next((i for i, value in enumerate(headers) if str(value).strip().lower() == "status"), None)
+    if status_index is None:
+        return list(rows), None
+
+    order = {"present": 0, "late": 1, "excused": 2, "absent": 3, "absent / not marked": 4}
+    ordered_rows = sorted(list(rows), key=lambda row: order.get(str(row[status_index]).strip().lower(), 5))
+    return ordered_rows, status_index
+
+
+def _csv_download(headers, rows, filename):
+    rows, _ = _ordered_attendance_rows(headers, rows)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(headers)
+    writer.writerows([_spreadsheet_safe(value) for value in row] for row in rows)
+    return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _excel_download(headers, rows, sheet_name, filename):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    rows, status_index = _ordered_attendance_rows(headers, rows)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet_name[:31]
+    ws.append(headers)
+    for row in rows:
+        ws.append([_spreadsheet_safe(value) for value in row])
+    if status_index is not None:
+        for row_index, row in enumerate(rows, start=2):
+            status = str(row[status_index]).strip().lower()
+            fill_color = "E8F5E9" if status == "present" else "FFF8E1" if status == "late" else None
+            if fill_color:
+                for cell in ws[row_index]:
+                    cell.fill = PatternFill("solid", fgColor=fill_color)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="263D63")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[1].height = 30
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    for column in ws.columns:
+        letter = column[0].column_letter
+        longest = max((len(str(cell.value or "")) for cell in column), default=10)
+        ws.column_dimensions[letter].width = min(max(longest + 3, 12), 42)
+        for cell in column[1:]:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return send_file(out, as_attachment=True, download_name=filename,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def _pdf_download(title, subtitle, headers, rows, filename):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_LEFT
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+
+    out = io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=landscape(A4), rightMargin=28, leftMargin=28,
+                            topMargin=34, bottomMargin=34)
+    styles = getSampleStyleSheet()
+    body = ParagraphStyle("ExportCell", parent=styles["BodyText"], fontName="Helvetica",
+                          fontSize=7.5, leading=9, alignment=TA_LEFT, spaceAfter=0)
+    head = ParagraphStyle("ExportHead", parent=body, fontName="Helvetica-Bold",
+                          textColor=colors.white)
+    rows, status_index = _ordered_attendance_rows(headers, rows)
+    if status_index is not None:
+        present_count = sum(str(row[status_index]).strip().lower() == "present" for row in rows)
+        late_count = sum(str(row[status_index]).strip().lower() == "late" for row in rows)
+        counts = f"Present: {present_count} | Late: {late_count} | Present rows green; Late rows amber"
+        subtitle = f"{subtitle} | {counts}" if subtitle else counts
+    table_data = [[Paragraph(escape(str(value)), head) for value in headers]]
+    for row in rows:
+        table_data.append([Paragraph(escape(str(value if value is not None else "")), body) for value in row])
+    usable_width = landscape(A4)[0] - 56
+    table = Table(table_data, colWidths=[usable_width / len(headers)] * len(headers), repeatRows=1,
+                  hAlign="LEFT")
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#263D63")),
+        ("GRID", (0, 0), (-1, -1), .35, colors.HexColor("#D9DFE9")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F7FB")]),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    if status_index is not None:
+        for row_index, row in enumerate(rows, start=1):
+            status = str(row[status_index]).strip().lower()
+            fill_color = "#E8F5E9" if status == "present" else "#FFF8E1" if status == "late" else None
+            if fill_color:
+                table.setStyle(TableStyle([("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor(fill_color))]))
+    elements = [Paragraph(escape(title), styles["Title"])]
+    if subtitle:
+        elements.extend([Paragraph(escape(subtitle), styles["Normal"]), Spacer(1, 12)])
+    elements.append(table)
+    def draw_page(canvas, document):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#68758C"))
+        canvas.drawRightString(document.pagesize[0] - 28, 18, f"Page {document.page}")
+        canvas.restoreState()
+    doc.build(elements, onFirstPage=draw_page, onLaterPages=draw_page)
+    out.seek(0)
+    return send_file(out, as_attachment=True, download_name=filename, mimetype="application/pdf")
+
+
 @app.get("/export")
 @role_required("hod")
 def export_csv():
@@ -1650,21 +1835,17 @@ def export_csv():
     data = dashboard_data(selected_date, request.args.get("q", "").strip(),
                           branch=request.args.get("record_branch", "all").strip(),
                           class_id=request.args.get("record_class_id", "").strip())
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow(["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"])
-    for row in data["rows"]:
-        writer.writerow([selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]])
-    return Response("\\ufeff" + output.getvalue(), mimetype="text/csv",
-                    headers={"Content-Disposition": f"attachment; filename=attendance_report_{selected_date}.csv"})
+    headers = ["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"]
+    rows = [[selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]]
+            for row in data["rows"]]
+    return _csv_download(headers, rows, f"attendance_report_{selected_date}.csv")
 
 
 @app.get("/export.xlsx")
 @role_required("hod")
 def export_excel():
     try:
-        from openpyxl import Workbook
-        from openpyxl.styles import Font, PatternFill, Alignment
+        import openpyxl  # noqa: F401
     except ImportError:
         flash("Excel export needs openpyxl. Run: python -m pip install openpyxl", "error")
         return redirect(url_for("index"))
@@ -1672,36 +1853,17 @@ def export_excel():
     data = dashboard_data(selected_date, request.args.get("q", "").strip(),
                           branch=request.args.get("record_branch", "all").strip(),
                           class_id=request.args.get("record_class_id", "").strip())
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Attendance"
-    ws.append(["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"])
-    for row in data["rows"]:
-        ws.append([selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]])
-    for cell in ws[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="263D63")
-        cell.alignment = Alignment(horizontal="center")
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
-    for col in ws.columns:
-        width = max(len(str(c.value or "")) for c in col) + 3
-        ws.column_dimensions[col[0].column_letter].width = min(width, 36)
-    out = io.BytesIO()
-    wb.save(out)
-    out.seek(0)
-    return send_file(out, as_attachment=True, download_name=f"attendance_report_{selected_date}.xlsx",
-                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    headers = ["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"]
+    rows = [[selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]]
+            for row in data["rows"]]
+    return _excel_download(headers, rows, "Attendance", f"attendance_report_{selected_date}.xlsx")
 
 
 @app.get("/export.pdf")
 @role_required("hod")
 def export_pdf():
     try:
-        from reportlab.lib import colors
-        from reportlab.lib.pagesizes import A4, landscape
-        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-        from reportlab.lib.styles import getSampleStyleSheet
+        import reportlab  # noqa: F401
     except ImportError:
         flash("PDF export needs reportlab. Run: python -m pip install reportlab", "error")
         return redirect(url_for("index"))
@@ -1709,28 +1871,12 @@ def export_pdf():
     data = dashboard_data(selected_date, request.args.get("q", "").strip(),
                           branch=request.args.get("record_branch", "all").strip(),
                           class_id=request.args.get("record_class_id", "").strip())
-    out = io.BytesIO()
-    doc = SimpleDocTemplate(out, pagesize=landscape(A4), rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28)
-    styles = getSampleStyleSheet()
-    elements = [Paragraph("Smart Attendance Report", styles["Title"]),
-                Paragraph(f"Date: {selected_date} &nbsp;&nbsp; Present: {data['present']} &nbsp;&nbsp; Absent: {data['absent']} &nbsp;&nbsp; Rate: {data['rate']}%", styles["Normal"]),
-                Spacer(1, 14)]
-    table_data = [["Roll Number", "Student Name", "Class / Section", "Time", "Status"]]
-    table_data += [[r["roll"], r["name"], r["class_name"], r["time"], r["status"]] for r in data["rows"]]
-    table = Table(table_data, repeatRows=1, colWidths=[90, 190, 170, 120, 90])
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#263D63")),
-        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
-        ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"),
-        ("GRID", (0,0), (-1,-1), .4, colors.HexColor("#D9DFE9")),
-        ("ROWBACKGROUNDS", (0,1), (-1,-1), [colors.white, colors.HexColor("#F5F7FB")]),
-        ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
-        ("PADDING", (0,0), (-1,-1), 7),
-    ]))
-    elements.append(table)
-    doc.build(elements)
-    out.seek(0)
-    return send_file(out, as_attachment=True, download_name=f"attendance_report_{selected_date}.pdf", mimetype="application/pdf")
+    headers = ["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"]
+    rows = [[selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]]
+            for row in data["rows"]]
+    summary = f"Present: {data['present']} | Absent: {data['absent']} | Rate: {data['rate']}%"
+    return _pdf_download("Smart Attendance Report", f"Date: {selected_date} | {summary}", headers, rows,
+                         f"attendance_report_{selected_date}.pdf")
 
 
 @app.post("/start-attendance")
@@ -2261,13 +2407,9 @@ def start_attendance_mode(class_id):
     return redirect(url_for("class_attendance_page", class_id=class_id))
 
 
-@app.route("/classes/<int:class_id>/sessions/<int:session_id>", methods=["GET", "POST"])
+@app.get("/classes/<int:class_id>/sessions/<int:session_id>")
 @class_access_required
 def class_session_report(class_id, session_id):
-    if request.method == "POST":
-        flash("Manual editing of attendance records is disabled.", "info")
-        return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
-
     students = load_students()
     with db() as conn:
         session_row = conn.execute("""SELECT a.*,c.class_code,s.code AS subject_code,s.name AS subject_name
@@ -2286,27 +2428,23 @@ def class_session_report(class_id, session_id):
         assigned_rolls = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         records = {r["roll"]: r for r in conn.execute("SELECT * FROM attendance_records WHERE session_id=?", (session_id,))}
 
-        present_rows = []
-        absent_rows = []
+        roster_rows = []
 
         for roll in assigned_rolls:
             student = students.get(roll, {"name": "Unknown"})
             record = records.get(roll)
+            is_present = bool(record and record["status"] in ("Present", "Late"))
             row_data = {
                 "roll": roll,
                 "name": student["name"],
-                "status": record["status"] if record else "Absent",
-                "time": record["marked_at"] if record else "—"
+                "status": "Present" if is_present else "Absent",
+                "time": record["marked_at"] if is_present else "—"
             }
-            if record and record["status"] in ("Present", "Late"):
-                present_rows.append(row_data)
-            else:
-                absent_rows.append(row_data)
+            roster_rows.append(row_data)
 
     return render_template("class_session_report.html",
                            session_row=session_row,
-                           present_rows=present_rows,
-                           absent_rows=absent_rows,
+                           roster_rows=roster_rows,
                            admin_user=session.get("username", "user"))
 
 
@@ -2328,27 +2466,24 @@ def export_class_session_csv(class_id, session_id):
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         records = {r["roll"]: r for r in conn.execute("SELECT roll,status,marked_at FROM attendance_records WHERE session_id=?", (session_id,))}
     students = load_students()
-    output = io.StringIO(newline="")
-    writer = csv.writer(output)
-    writer.writerow(["Class", "Subject code", "Subject", "Session date", "Start time", "End time", "Roll number", "Student name", "Status", "Marked at"])
+    headers = ["Class", "Subject Code", "Subject Name", "Session Date", "Start Time", "End Time",
+               "Roll Number", "Student Name", "Status", "Marked At"]
+    rows = []
     for roll in assigned:
         student = students.get(roll, {"name": "Unknown"})
         record = records.get(roll)
-        writer.writerow([session_row["class_code"], session_row["subject_code"], session_row["subject_name"],
-                         session_row["session_date"], session_row["start_time"], session_row["end_time"], roll,
-                         student["name"], record["status"] if record else "Absent / not marked",
-                         record["marked_at"] if record else ""])
+        rows.append([session_row["class_code"], session_row["subject_code"], session_row["subject_name"],
+                     session_row["session_date"], session_row["start_time"], session_row["end_time"], roll,
+                     student["name"], record["status"] if record else "Absent / not marked", record["marked_at"] if record else ""])
     filename = f"attendance_{session_row['class_code']}_{session_row['session_date']}_session-{session_id}.csv"
-    return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": f"attachment; filename={filename}"})
+    return _csv_download(headers, rows, filename)
 
 
 @app.get("/classes/<int:class_id>/sessions/<int:session_id>/export.xlsx")
 @class_access_required
 def export_class_session_excel(class_id, session_id):
     try:
-        from openpyxl import Workbook
-        from openpyxl.styles import Font, PatternFill, Alignment
+        import openpyxl  # noqa: F401
     except ImportError:
         flash("Excel export needs openpyxl.", "error")
         return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
@@ -2365,29 +2500,24 @@ def export_class_session_excel(class_id, session_id):
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         records = {r["roll"]: r for r in conn.execute("SELECT roll,status,marked_at FROM attendance_records WHERE session_id=?", (session_id,))}
     students = load_students()
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Attendance"
-    ws.append(["Roll number", "Student name", "Status", "Marked at"])
+    headers = ["Class", "Subject Code", "Subject Name", "Session Date", "Start Time", "End Time",
+               "Roll Number", "Student Name", "Status", "Marked At"]
+    rows = []
     for roll in assigned:
         student = students.get(roll, {"name": "Unknown"})
         record = records.get(roll)
-        ws.append([roll, student["name"], record["status"] if record else "Absent", record["marked_at"] if record else ""])
-    out = io.BytesIO()
-    wb.save(out)
-    out.seek(0)
+        rows.append([session_row["class_code"], session_row["subject_code"], session_row["subject_name"],
+                     session_row["session_date"], session_row["start_time"], session_row["end_time"], roll,
+                     student["name"], record["status"] if record else "Absent / not marked", record["marked_at"] if record else ""])
     filename = f"attendance_{session_row['class_code']}_{session_row['session_date']}_session-{session_id}.xlsx"
-    return send_file(out, as_attachment=True, download_name=filename,
-                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    return _excel_download(headers, rows, "Attendance", filename)
 
 
 @app.get("/classes/<int:class_id>/sessions/<int:session_id>/export.pdf")
 @class_access_required
 def export_class_session_pdf(class_id, session_id):
     try:
-        from reportlab.lib import colors
-        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-        from reportlab.lib.styles import getSampleStyleSheet
+        import reportlab  # noqa: F401
     except ImportError:
         flash("PDF export needs reportlab.", "error")
         return redirect(url_for("class_session_report", class_id=class_id, session_id=session_id))
@@ -2404,23 +2534,19 @@ def export_class_session_pdf(class_id, session_id):
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         records = {r["roll"]: r for r in conn.execute("SELECT roll,status,marked_at FROM attendance_records WHERE session_id=?", (session_id,))}
     students = load_students()
-    out = io.BytesIO()
-    doc = SimpleDocTemplate(out, rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28)
-    styles = getSampleStyleSheet()
-    elements = [Paragraph(f"Attendance Report: {session_row['class_code']} - {session_row['subject_name']}", styles["Title"]),
-                Paragraph(f"Date: {session_row['session_date']}", styles["Normal"]), Spacer(1, 12)]
-    table_data = [["Roll Number", "Student Name", "Status", "Marked at"]]
+    headers = ["Class", "Subject Code", "Subject Name", "Session Date", "Start Time", "End Time",
+               "Roll Number", "Student Name", "Status", "Marked At"]
+    rows = []
     for roll in assigned:
         student = students.get(roll, {"name": "Unknown"})
         record = records.get(roll)
-        table_data.append([roll, student["name"], record["status"] if record else "Absent", record["marked_at"] if record else ""])
-    table = Table(table_data)
-    table.setStyle(TableStyle([("GRID", (0,0), (-1,-1), 0.5, colors.black)]))
-    elements.append(table)
-    doc.build(elements)
-    out.seek(0)
+        rows.append([session_row["class_code"], session_row["subject_code"], session_row["subject_name"],
+                     session_row["session_date"], session_row["start_time"], session_row["end_time"], roll,
+                     student["name"], record["status"] if record else "Absent / not marked", record["marked_at"] if record else ""])
     filename = f"attendance_{session_row['class_code']}_{session_row['session_date']}_session-{session_id}.pdf"
-    return send_file(out, as_attachment=True, download_name=filename, mimetype="application/pdf")
+    return _pdf_download(f"Attendance Report: {session_row['class_code']} - {session_row['subject_name']}",
+                         f"Date: {session_row['session_date']} | Time: {session_row['start_time']}–{session_row['end_time']}",
+                         headers, rows, filename)
 
 
 @app.get("/classes/<int:class_id>/export.csv")
@@ -2428,6 +2554,7 @@ def export_class_session_pdf(class_id, session_id):
 def export_class_csv(class_id):
     allowed_subject_ids = lecturer_subject_scope(class_id)
     scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
+    date_sql, date_params, start_date, end_date = attendance_date_filter("a.session_date")
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -2436,8 +2563,8 @@ def export_class_csv(class_id):
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
             FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
-            WHERE a.class_id=? AND a.status='completed'""" + scope_sql +
-            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *scope_params)).fetchall()
+            WHERE a.class_id=? AND a.status='completed'""" + date_sql + scope_sql +
+            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *date_params, *scope_params)).fetchall()
 
         # Collect all attendance records
         session_ids = [s["id"] for s in sessions]
@@ -2449,15 +2576,15 @@ def export_class_csv(class_id):
                 records[(r["session_id"], r["roll"])] = r
 
     students = load_students()
-    output = io.StringIO(newline="")
-    writer = csv.writer(output)
-    writer.writerow(["Class", "Subject Code", "Subject Name", "Session Date", "Time", "Roll Number", "Student Name", "Status", "Marked At"])
+    headers = ["Class", "Subject Code", "Subject Name", "Session Date", "Time", "Roll Number",
+               "Student Name", "Status", "Marked At"]
+    rows = []
 
     for s_row in sessions:
         for roll in assigned:
             student = students.get(roll, {"name": "Unknown"})
             rec = records.get((s_row["id"], roll))
-            writer.writerow([
+            rows.append([
                 class_record["class_code"],
                 s_row["subject_code"],
                 s_row["subject_name"],
@@ -2465,25 +2592,25 @@ def export_class_csv(class_id):
                 f"{s_row['start_time']}–{s_row['end_time']}",
                 roll,
                 student["name"],
-                rec["status"] if rec else "Absent",
+                rec["status"] if rec else "Absent / not marked",
                 rec["marked_at"] if rec else ""
             ])
 
-    filename = f"class_attendance_{class_record['class_code']}_summary.csv"
-    return Response("﻿" + output.getvalue(), mimetype="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": f"attachment; filename={filename}"})
+    filename = f"class_attendance_{class_record['class_code']}_summary{_date_range_filename(start_date, end_date)}.csv"
+    return _csv_download(headers, rows, filename)
 
 
 @app.get("/classes/<int:class_id>/export.xlsx")
 @class_access_required
 def export_class_excel(class_id):
     try:
-        from openpyxl import Workbook
+        import openpyxl  # noqa: F401
     except ImportError:
         flash("Excel export needs openpyxl.", "error")
         return redirect(url_for("class_dashboard", class_id=class_id))
     allowed_subject_ids = lecturer_subject_scope(class_id)
     scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
+    date_sql, date_params, start_date, end_date = attendance_date_filter("a.session_date")
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -2492,8 +2619,8 @@ def export_class_excel(class_id):
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
             FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
-            WHERE a.class_id=? AND a.status='completed'""" + scope_sql +
-            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *scope_params)).fetchall()
+            WHERE a.class_id=? AND a.status='completed'""" + date_sql + scope_sql +
+            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *date_params, *scope_params)).fetchall()
 
         session_ids = [s["id"] for s in sessions]
         records = {}
@@ -2504,46 +2631,41 @@ def export_class_excel(class_id):
                 records[(r["session_id"], r["roll"])] = r
 
     students = load_students()
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Class Attendance"
-    ws.append(["Subject Code", "Subject Name", "Session Date", "Time", "Roll Number", "Student Name", "Status", "Marked At"])
+    headers = ["Class", "Subject Code", "Subject Name", "Session Date", "Time", "Roll Number",
+               "Student Name", "Status", "Marked At"]
+    rows = []
 
     for s_row in sessions:
         for roll in assigned:
             student = students.get(roll, {"name": "Unknown"})
             rec = records.get((s_row["id"], roll))
-            ws.append([
+            rows.append([
+                class_record["class_code"],
                 s_row["subject_code"],
                 s_row["subject_name"],
                 s_row["session_date"],
                 f"{s_row['start_time']}–{s_row['end_time']}",
                 roll,
                 student["name"],
-                rec["status"] if rec else "Absent",
+                rec["status"] if rec else "Absent / not marked",
                 rec["marked_at"] if rec else ""
             ])
 
-    out = io.BytesIO()
-    wb.save(out)
-    out.seek(0)
-    filename = f"class_attendance_{class_record['class_code']}_summary.xlsx"
-    return send_file(out, as_attachment=True, download_name=filename,
-                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    filename = f"class_attendance_{class_record['class_code']}_summary{_date_range_filename(start_date, end_date)}.xlsx"
+    return _excel_download(headers, rows, "Class Attendance", filename)
 
 
 @app.get("/classes/<int:class_id>/export.pdf")
 @class_access_required
 def export_class_pdf(class_id):
     try:
-        from reportlab.lib import colors
-        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-        from reportlab.lib.styles import getSampleStyleSheet
+        import reportlab  # noqa: F401
     except ImportError:
         flash("PDF export needs reportlab.", "error")
         return redirect(url_for("class_dashboard", class_id=class_id))
     allowed_subject_ids = lecturer_subject_scope(class_id)
     scope_sql, scope_params = subject_scope_clause("a.subject_id", allowed_subject_ids)
+    date_sql, date_params, start_date, end_date = attendance_date_filter("a.session_date")
     with db() as conn:
         class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
         if not class_record:
@@ -2552,8 +2674,8 @@ def export_class_pdf(class_id):
         assigned = [r[0] for r in conn.execute("SELECT roll FROM class_students WHERE class_id=? ORDER BY roll", (class_id,))]
         sessions = conn.execute("""SELECT a.*, s.code AS subject_code, s.name AS subject_name
             FROM attendance_sessions a JOIN subjects s ON s.id=a.subject_id AND s.class_id=a.class_id
-            WHERE a.class_id=? AND a.status='completed'""" + scope_sql +
-            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *scope_params)).fetchall()
+            WHERE a.class_id=? AND a.status='completed'""" + date_sql + scope_sql +
+            " ORDER BY a.session_date DESC, a.start_time DESC", (class_id, *date_params, *scope_params)).fetchall()
 
         session_ids = [s["id"] for s in sessions]
         records = {}
@@ -2564,35 +2686,29 @@ def export_class_pdf(class_id):
                 records[(r["session_id"], r["roll"])] = r
 
     students = load_students()
-    out = io.BytesIO()
-    doc = SimpleDocTemplate(out, rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28)
-    styles = getSampleStyleSheet()
-    elements = [
-        Paragraph(f"Class Attendance Summary: {class_record['class_code']}", styles["Title"]),
-        Spacer(1, 12)
-    ]
-
-    table_data = [["Subject", "Date", "Roll", "Name", "Status", "Marked At"]]
+    headers = ["Class", "Subject Code", "Subject Name", "Session Date", "Time", "Roll Number",
+               "Student Name", "Status", "Marked At"]
+    rows = []
     for s_row in sessions:
         for roll in assigned:
             student = students.get(roll, {"name": "Unknown"})
             rec = records.get((s_row["id"], roll))
-            table_data.append([
+            rows.append([
+                class_record["class_code"],
                 s_row["subject_code"],
+                s_row["subject_name"],
                 s_row["session_date"],
+                f"{s_row['start_time']}–{s_row['end_time']}",
                 roll,
                 student["name"],
-                rec["status"] if rec else "Absent",
+                rec["status"] if rec else "Absent / not marked",
                 rec["marked_at"] if rec else ""
             ])
 
-    table = Table(table_data)
-    table.setStyle(TableStyle([("GRID", (0,0), (-1,-1), 0.5, colors.black)]))
-    elements.append(table)
-    doc.build(elements)
-    out.seek(0)
-    filename = f"class_attendance_{class_record['class_code']}_summary.pdf"
-    return send_file(out, as_attachment=True, download_name=filename, mimetype="application/pdf")
+    filename = f"class_attendance_{class_record['class_code']}_summary{_date_range_filename(start_date, end_date)}.pdf"
+    return _pdf_download(f"Class Attendance Summary: {class_record['class_code']}",
+                         f"Date range: {_date_range_label(start_date, end_date)} | Completed sessions: {len(sessions)} | Students in class: {len(assigned)}",
+                         headers, rows, filename)
 
 
 

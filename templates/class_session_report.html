@@ -26,35 +26,24 @@
         {% for category,message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}
       {% endwith %}
 
-      <div class="grid-2">
-        <section class="panel">
-          <div class="panel-head"><div><h3>Present Students</h3></div><span class="pill">{{ present_rows|length }}</span></div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>ROLL</th><th>NAME</th><th>TIME</th></tr></thead>
-              <tbody>
-                {% for r in present_rows %}
-                <tr><td><code>{{ r.roll }}</code></td><td>{{ r.name }}</td><td>{{ r.time }}</td></tr>
-                {% else %}<tr><td colspan="3" class="empty">No students present.</td></tr>{% endfor %}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><div><h3>Absent / Excused Students</h3></div><span class="pill">{{ absent_rows|length }}</span></div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>ROLL</th><th>NAME</th><th>STATUS</th></tr></thead>
-              <tbody>
-                {% for r in absent_rows %}
-                <tr><td><code>{{ r.roll }}</code></td><td>{{ r.name }}</td><td>{{ r.status }}</td></tr>
-                {% else %}<tr><td colspan="3" class="empty">No absent students.</td></tr>{% endfor %}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
+      <section class="panel">
+        <div class="panel-head"><div><h3>Full Class Roster</h3><p>Read-only attendance status recorded for every student in this session.</p></div><span class="pill">{{ roster_rows|length }} students</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ROLL</th><th>NAME</th><th>STATUS</th><th>MARKED AT</th></tr></thead>
+            <tbody>
+              {% for r in roster_rows %}
+              <tr>
+                <td><code>{{ r.roll }}</code></td>
+                <td>{{ r.name }}</td>
+                <td><span class="status {{ 'present' if r.status in ['Present', 'Late'] else 'absent' if r.status == 'Absent' else 'pending' }}">{{ r.status }}</span></td>
+                <td>{{ r.time }}</td>
+              </tr>
+              {% else %}<tr><td colspan="4" class="empty">No students are assigned to this class.</td></tr>{% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <footer>SMART ATTENDANCE <span>•</span> {{ session_row.class_code }} SESSION</footer>
     </main>

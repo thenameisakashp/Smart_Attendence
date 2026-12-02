@@ -128,24 +128,40 @@
                     {% endif %}
 
                     {% if overall_stats %}
-                    <section class="panel compact-panel">
-                        <div class="panel-head"><div><h3>Class Attendance Summary</h3><p>Aggregate present/absent across all completed sessions.</p></div><span class="pill">{{ overall_stats.total_sessions }} sessions</span></div>
+                    <section class="panel compact-panel" id="attendance-summary">
+                        <div class="panel-head"><div><h3>Class Attendance Summary</h3><p>Attendance by status across completed sessions in the selected date range. Use the same date twice for a single day.</p></div><span class="pill">{{ overall_stats.total_sessions }} sessions</span></div>
+                        <form method="get" action="{{ url_for('class_dashboard', class_id=class_record.id) }}#attendance-summary" class="department-form">
+                            <label>From date<input type="date" name="start_date" value="{{ start_date }}"></label>
+                            <label>To date<input type="date" name="end_date" value="{{ end_date }}"></label>
+                            <button class="button primary" type="submit">Apply dates</button>
+                            <a class="button ghost" href="{{ url_for('class_dashboard', class_id=class_record.id) }}#attendance-summary">Clear</a>
+                        </form>
                         <div class="grid-2">
                             <section class="panel stat-card present-stat">
-                                <h3>Total Present</h3>
+                                <h3>Present / Late</h3>
                                 <div class="stat-value">{{ overall_stats.total_present }}</div>
-                                <small>{{ overall_stats.total_students }} students across {{ overall_stats.total_sessions }} sessions</small>
+                                <small>Marked present or late</small>
                             </section>
                             <section class="panel stat-card absent-stat">
-                                <h3>Total Absent</h3>
+                                <h3>Marked Absent</h3>
                                 <div class="stat-value">{{ overall_stats.total_absent }}</div>
-                                <small>{{ overall_stats.total_students }} students across {{ overall_stats.total_sessions }} sessions</small>
+                                <small>Explicitly marked absent</small>
+                            </section>
+                            <section class="panel stat-card">
+                                <h3>Excused</h3>
+                                <div class="stat-value">{{ overall_stats.total_excused }}</div>
+                                <small>Marked excused</small>
+                            </section>
+                            <section class="panel stat-card">
+                                <h3>Unmarked</h3>
+                                <div class="stat-value">{{ overall_stats.total_unmarked }}</div>
+                                <small>No attendance record in the selected sessions</small>
                             </section>
                         </div>
                         <div class="panel-actions" style="margin-top: 1rem;">
-                            <a class="button primary" href="{{ url_for('export_class_csv', class_id=class_record.id) }}">Download CSV</a>
-                            <a class="button primary" href="{{ url_for('export_class_excel', class_id=class_record.id) }}">Download Excel</a>
-                            <a class="button primary" href="{{ url_for('export_class_pdf', class_id=class_record.id) }}">Download PDF</a>
+                            <a class="button primary" href="{{ url_for('export_class_csv', class_id=class_record.id, start_date=start_date, end_date=end_date) }}">Download CSV</a>
+                            <a class="button primary" href="{{ url_for('export_class_excel', class_id=class_record.id, start_date=start_date, end_date=end_date) }}">Download Excel</a>
+                            <a class="button primary" href="{{ url_for('export_class_pdf', class_id=class_record.id, start_date=start_date, end_date=end_date) }}">Download PDF</a>
                         </div>
                     </section>
                     {% endif %}

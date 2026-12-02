@@ -15,7 +15,8 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
 - Scheduled attendance launch while the local Flask app is running. The scheduler checks every 15 seconds and catches up for timetable entries whose start time was within the last 30 minutes. It creates at most one session per timetable entry/date.
 - Class-scoped face recognition in `class_attendance_web.py`. It reads only the class's assigned student roster and the existing `dataset/face_features.json`; it writes records into SQLite and prevents duplicate attendance per student/session.
 - The dashboard shows each student's class/section, and includes a selected-date class/session breakdown with named Present, Absent, Excused, and Unmarked rosters. It reads legacy daily CSVs plus both desktop and web class-session databases.
-- Session reports let HODs and assigned lecturers review the full roster, record Present/Late/Absent/Excused statuses, correct face-recognition misses, and export a session CSV. Corrections are recorded in an audit log.
+- Session reports let HODs and assigned lecturers review the full read-only roster and recorded Present/Late/Absent/Excused statuses, and download CSV, Excel, or PDF exports.
+- Class overview attendance summaries can be filtered by an inclusive date range; CSV, Excel, and PDF downloads use the same range and include each student/session row. Present/Late, marked Absent, Excused, and Unmarked totals are shown separately.
 - The dashboard attendance shortcut opens the original desktop class/subject window. Its SQLite attendance is included in the web dashboard's daily history; class workspaces continue to use class-scoped session reports.
 - Audit entries for key account, assignment, subject, timetable, and attendance actions.
 
