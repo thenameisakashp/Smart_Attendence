@@ -1,6 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
-import json, os
+import json, os, re
 import sqlite3
 import cv2
 import numpy as np
@@ -76,12 +76,19 @@ def save_face_database(data):
                 pass
 
 
-def assign_registered_student_to_web_class(roll_number, section_id):
+def assign_registered_student_to_web_class(roll_number, section_id, parent_mobile=""):
     """Link a registration to its same-branch web class, refusing cross-branch memberships."""
     if not DASHBOARD_DATABASE_FILE.exists():
         return "unavailable"
     connection = None
     try:
+        connection = sqlite3.connect(str(DASHBOARD_DATABASE_FILE), timeout=5)
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("""INSERT INTO student_contacts(roll,parent_mobile,updated_at)
+            VALUES(?,?,?) ON CONFLICT(roll) DO UPDATE SET
+            parent_mobile=excluded.parent_mobile,updated_at=excluded.updated_at""",
+            (roll_number, parent_mobile, datetime.now().isoformat(timespec="seconds")))
+        connection.commit()
         with get_connection() as registration_db:
             student = registration_db.execute("""SELECT co.name AS branch
                 FROM students st JOIN sections sec ON sec.id=st.section_id
@@ -96,8 +103,6 @@ def assign_registered_student_to_web_class(roll_number, section_id):
         if student is None or mapping is None:
             return "unmapped"
 
-        connection = sqlite3.connect(str(DASHBOARD_DATABASE_FILE), timeout=5)
-        connection.execute("PRAGMA foreign_keys = ON")
         web_class = connection.execute(
             "SELECT department FROM classes WHERE id=?", (mapping[0],)
         ).fetchone()
@@ -222,6 +227,7 @@ def get_classes():
             """
             SELECT
                 s.id AS section_id,
+                sem.semester_order AS semester_order,
                 ec.name AS category,
                 c.name AS course,
                 s.name AS class_name,
@@ -388,6 +394,7 @@ class StudentManager:
 
         self.class_lookup = {}
         self.record_class_lookup = {}
+        self.promotion_class_lookup = {}
 
         self.build_ui()
         self.refresh_classes()
@@ -417,7 +424,7 @@ class StudentManager:
         form = tk.Frame(self.root, bg="#1e293b")
         form.pack(fill="x", padx=25, pady=5)
 
-        labels = ["Roll Number", "Full Name", "Branch · Class · Semester"]
+        labels = ["Roll Number", "Full Name", "Parent Mobile (+country code)", "Branch · Class · Semester"]
 
         for column, label in enumerate(labels):
             tk.Label(
@@ -444,18 +451,24 @@ class StudentManager:
             row=1, column=1, padx=12, pady=(0, 15), sticky="ew"
         )
 
+        self.parent_mobile_entry = ttk.Entry(form, width=22)
+        self.parent_mobile_entry.grid(
+            row=1, column=2, padx=12, pady=(0, 15), sticky="ew"
+        )
+
         self.class_combo = ttk.Combobox(
             form,
             state="readonly",
             width=45,
         )
         self.class_combo.grid(
-            row=1, column=2, padx=12, pady=(0, 15), sticky="ew"
+            row=1, column=3, padx=12, pady=(0, 15), sticky="ew"
         )
 
         form.columnconfigure(0, weight=1)
         form.columnconfigure(1, weight=1)
-        form.columnconfigure(2, weight=2)
+        form.columnconfigure(2, weight=1)
+        form.columnconfigure(3, weight=2)
 
         buttons = tk.Frame(self.root, bg="#0f172a")
         buttons.pack(fill="x", padx=25, pady=12)
@@ -465,6 +478,12 @@ class StudentManager:
             text="Register Student + Face",
             command=self.register_student,
         ).pack(side="left", padx=(0, 8))
+
+        ttk.Button(
+            buttons,
+            text="Update Selected Student",
+            command=self.update_selected_student,
+        ).pack(side="left", padx=5)
 
         ttk.Button(
             buttons,
@@ -489,6 +508,15 @@ class StudentManager:
             text="Refresh Students",
             command=self.refresh_students,
         ).pack(side="left", padx=5)
+
+        promotion_frame = tk.Frame(self.root, bg="#0f172a")
+        promotion_frame.pack(fill="x", padx=25, pady=(0, 6))
+        tk.Label(promotion_frame, text="Promote selected students to:",
+                 bg="#0f172a", fg="white").pack(side="left", padx=(0, 8))
+        self.promotion_combo = ttk.Combobox(promotion_frame, state="readonly", width=55)
+        self.promotion_combo.pack(side="left", padx=(0, 8))
+        ttk.Button(promotion_frame, text="Promote to Next Semester",
+                   command=self.promote_selected_students).pack(side="left")
 
         ttk.Button(
             buttons,
@@ -586,6 +614,7 @@ class StudentManager:
             "class_name",
             "semester",
             "status",
+            "parent_mobile",
         )
 
         self.tree = ttk.Treeview(
@@ -593,6 +622,7 @@ class StudentManager:
             columns=columns,
             show="headings",
             height=14,
+            selectmode="extended",
         )
 
         headings = {
@@ -602,6 +632,7 @@ class StudentManager:
             "class_name": "Class / Section",
             "semester": "Semester",
             "status": "Status",
+            "parent_mobile": "Parent Mobile",
         }
 
         widths = {
@@ -611,6 +642,7 @@ class StudentManager:
             "class_name": 160,
             "semester": 105,
             "status": 90,
+            "parent_mobile": 145,
         }
 
         for column in columns:
@@ -629,6 +661,7 @@ class StudentManager:
         )
 
         self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.bind("<Control-a>", self.select_all_visible_students)
 
         self.tree.pack(
             side="left",
@@ -662,7 +695,9 @@ class StudentManager:
         try:
             classes = get_classes()
             self.class_lookup.clear()
+            self.promotion_class_lookup.clear()
             display_values = []
+            promotion_values = []
 
             for row in classes:
                 label = (
@@ -672,8 +707,14 @@ class StudentManager:
 
                 display_values.append(label)
                 self.class_lookup[label] = row["section_id"]
+                promotion_label = f"{row['course']} · {row['academic_level']} · {row['semester']} · {row['class_name']}"
+                promotion_values.append(promotion_label)
+                self.promotion_class_lookup[promotion_label] = row
 
             self.class_combo["values"] = display_values
+            self.promotion_combo["values"] = promotion_values
+            if promotion_values and not self.promotion_combo.get():
+                self.promotion_combo.current(0)
 
             branches = sorted({str(row["course"]) for row in classes}, key=str.casefold)
             branch_values = ("All Branches", *branches)
@@ -734,6 +775,10 @@ class StudentManager:
         self.class_filter.current(0)
         self.refresh_students()
 
+    def select_all_visible_students(self, _event=None):
+        self.tree.selection_set(self.tree.get_children())
+        return "break"
+
     # --------------------------------------------------
     # LOAD STUDENTS
     # --------------------------------------------------
@@ -743,11 +788,14 @@ class StudentManager:
             self.tree.delete(item)
 
         selected_filter = self.status_filter.get()
+        self.student_section_lookup = {}
 
         query = """
             SELECT
                 st.roll_number,
                 st.full_name,
+                st.parent_mobile,
+                st.section_id,
                 ec.name AS category,
                 c.name AS course,
                 c.name AS branch,
@@ -812,8 +860,10 @@ class StudentManager:
                         row["class_name"],
                         row["semester"],
                         status,
+                        row["parent_mobile"] or "—",
                     ),
                 )
+                self.student_section_lookup[row["roll_number"]] = row["section_id"]
 
             self.status_label.config(
                 text=f"Showing {len(rows)} student record(s)."
@@ -833,12 +883,22 @@ class StudentManager:
     def register_student(self):
         roll_number = self.roll_entry.get().strip()
         full_name = self.name_entry.get().strip()
+        parent_mobile = self.parent_mobile_entry.get().strip()
         selected_class = self.class_combo.get()
 
-        if not roll_number or not full_name:
+        if not roll_number or not full_name or not parent_mobile:
             messagebox.showwarning(
                 "Missing Information",
-                "Enter the roll number and full name.",
+                "Enter the roll number, full name, and parent mobile number.",
+                parent=self.root,
+            )
+            return
+
+        import re
+        if not re.fullmatch(r"\+[1-9]\d{7,14}", parent_mobile):
+            messagebox.showwarning(
+                "Invalid Mobile Number",
+                "Enter the number in international format, for example +14155552671.",
                 parent=self.root,
             )
             return
@@ -951,15 +1011,17 @@ class StudentManager:
                         INSERT INTO students (
                             roll_number,
                             full_name,
+                            parent_mobile,
                             section_id,
                             face_embedding,
                             is_active
                         )
-                        VALUES (?, ?, ?, ?, 1)
+                        VALUES (?, ?, ?, ?, ?, 1)
                         """,
                         (
                             roll_number,
                             full_name,
+                            parent_mobile,
                             section_id,
                             json.dumps(embedding),
                         ),
@@ -978,7 +1040,7 @@ class StudentManager:
                 raise
 
             link_status = assign_registered_student_to_web_class(
-                roll_number, section_id
+                roll_number, section_id, parent_mobile
             )
 
             assignment_message = {
@@ -1000,6 +1062,7 @@ class StudentManager:
 
             self.roll_entry.delete(0, tk.END)
             self.name_entry.delete(0, tk.END)
+            self.parent_mobile_entry.delete(0, tk.END)
 
             self.refresh_students()
             self.status_label.config(text="Student registered successfully.")
@@ -1011,6 +1074,152 @@ class StudentManager:
                 parent=self.root,
             )
             self.status_label.config(text="Registration failed.")
+
+    # --------------------------------------------------
+    # UPDATE STUDENT DETAILS
+    # --------------------------------------------------
+
+    def update_selected_student(self):
+        selected = self.tree.selection()
+        if len(selected) != 1:
+            messagebox.showwarning("Select One Student", "Select exactly one student to update.", parent=self.root)
+            return
+        roll = self.tree.item(selected[0], "values")[0]
+        with get_connection() as connection:
+            student = connection.execute(
+                "SELECT full_name,parent_mobile FROM students WHERE roll_number=?", (roll,)
+            ).fetchone()
+        if not student:
+            messagebox.showerror("Student Not Found", "The selected student no longer exists.", parent=self.root)
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"Update Student — {roll}")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.resizable(False, False)
+        tk.Label(dialog, text=f"Roll Number: {roll}").grid(row=0, column=0, columnspan=2, padx=14, pady=(14, 8), sticky="w")
+        tk.Label(dialog, text="Student name").grid(row=1, column=0, padx=14, pady=7, sticky="w")
+        name_entry = ttk.Entry(dialog, width=34)
+        name_entry.insert(0, student["full_name"])
+        name_entry.grid(row=1, column=1, padx=14, pady=7)
+        tk.Label(dialog, text="Parent mobile (+country code)").grid(row=2, column=0, padx=14, pady=7, sticky="w")
+        phone_entry = ttk.Entry(dialog, width=34)
+        phone_entry.insert(0, student["parent_mobile"] or "")
+        phone_entry.grid(row=2, column=1, padx=14, pady=7)
+
+        def save_changes():
+            name = name_entry.get().strip()
+            phone = phone_entry.get().strip()
+            import re
+            if not name or len(name) > 120:
+                messagebox.showwarning("Invalid Name", "Enter a student name up to 120 characters.", parent=dialog)
+                return
+            if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
+                messagebox.showwarning("Invalid Mobile Number", "Use international format, for example +919876543210.", parent=dialog)
+                return
+            try:
+                with get_connection() as connection:
+                    connection.execute("UPDATE students SET full_name=?,parent_mobile=? WHERE roll_number=?",
+                                       (name, phone, roll))
+                face_data = load_face_database()
+                if roll in face_data and isinstance(face_data[roll], dict):
+                    face_data[roll]["name"] = name
+                    save_face_database(face_data)
+                if DASHBOARD_DATABASE_FILE.exists():
+                    try:
+                        with sqlite3.connect(str(DASHBOARD_DATABASE_FILE), timeout=5) as dashboard:
+                            dashboard.execute("INSERT INTO student_contacts(roll,parent_mobile,updated_at) VALUES(?,?,?) "
+                                              "ON CONFLICT(roll) DO UPDATE SET parent_mobile=excluded.parent_mobile,updated_at=excluded.updated_at",
+                                              (roll, phone, datetime.now().isoformat(timespec="seconds")))
+                            dashboard.execute("INSERT INTO student_overrides(roll,display_name,updated_at) VALUES(?,?,?) "
+                                              "ON CONFLICT(roll) DO UPDATE SET display_name=excluded.display_name,updated_at=excluded.updated_at",
+                                              (roll, name, datetime.now().isoformat(timespec="seconds")))
+                    except sqlite3.Error as sync_error:
+                        messagebox.showwarning("Dashboard Sync", f"Local details were updated, but dashboard sync failed: {sync_error}", parent=dialog)
+                dialog.destroy()
+                self.refresh_students()
+                self.status_label.config(text=f"Updated details for {roll}.")
+            except Exception as error:
+                messagebox.showerror("Update Failed", str(error), parent=dialog)
+
+        ttk.Button(dialog, text="Save Changes", command=save_changes).grid(row=3, column=1, padx=14, pady=14, sticky="e")
+        ttk.Button(dialog, text="Cancel", command=dialog.destroy).grid(row=3, column=0, padx=14, pady=14, sticky="w")
+
+    # --------------------------------------------------
+    # PROMOTE SELECTED STUDENTS
+    # --------------------------------------------------
+
+    def promote_selected_students(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showwarning("Select Students", "Select one or more students from the same class first.", parent=self.root)
+            return
+        target = self.promotion_class_lookup.get(self.promotion_combo.get())
+        if not target:
+            messagebox.showwarning("Select Destination", "Choose a destination class.", parent=self.root)
+            return
+        rolls = [str(self.tree.item(item, "values")[0]) for item in selected]
+        placeholders = ",".join("?" for _ in rolls)
+        try:
+            with get_connection() as connection:
+                current = connection.execute(f"""SELECT st.roll_number,st.is_active,s.id AS section_id,
+                    al.course_id,al.id AS level_id,sem.semester_order,sem.name AS semester_name
+                    FROM students st JOIN sections s ON s.id=st.section_id
+                    JOIN academic_levels al ON al.id=s.academic_level_id
+                    LEFT JOIN semesters sem ON sem.id=s.semester_id
+                    WHERE st.roll_number IN ({placeholders})""", rolls).fetchall()
+                target_row = connection.execute("""SELECT s.id AS section_id,al.course_id,
+                    al.id AS level_id,sem.semester_order,sem.name AS semester_name
+                    FROM sections s JOIN academic_levels al ON al.id=s.academic_level_id
+                    JOIN semesters sem ON sem.id=s.semester_id WHERE s.id=?""",
+                    (target["section_id"],)).fetchone()
+                if len(current) != len(rolls) or not target_row:
+                    raise ValueError("Could not find every selected student or the destination class.")
+                if any(not row["is_active"] for row in current):
+                    raise ValueError("Inactive students cannot be promoted.")
+                source_sections = {row["section_id"] for row in current}
+                if len(source_sections) != 1:
+                    raise ValueError("Select students from one current class at a time.")
+                source = current[0]
+                source_match = re.search(r"\d+", str(source["semester_name"] or ""))
+                target_match = re.search(r"\d+", str(target_row["semester_name"] or ""))
+                source_semester = int(source_match.group()) if source_match else source["semester_order"]
+                target_semester = int(target_match.group()) if target_match else target_row["semester_order"]
+                if source_semester is None or target_semester != source_semester + 1:
+                    raise ValueError("Students can move only to the immediately following semester. For example, Semester 2 can move to Semester 3, but Semester 1 cannot move directly to Semester 3.")
+                if source["course_id"] != target_row["course_id"] or source["level_id"] != target_row["level_id"]:
+                    raise ValueError("The destination must be in the same branch and academic level.")
+                if source["section_id"] == target_row["section_id"]:
+                    raise ValueError("Choose a different destination class.")
+                source_section_id = source["section_id"]
+                connection.execute(f"UPDATE students SET section_id=? WHERE roll_number IN ({placeholders})",
+                                    [target_row["section_id"], *rolls])
+
+            # Move matching dashboard memberships when the timetable dashboard is in use.
+            if DASHBOARD_DATABASE_FILE.exists():
+                try:
+                    with get_connection() as legacy:
+                        source_map = legacy.execute("SELECT web_class_id FROM web_class_sync WHERE section_id=?",
+                                                    (source_section_id,)).fetchone()
+                        target_map = legacy.execute("SELECT web_class_id FROM web_class_sync WHERE section_id=?",
+                                                    (target_row["section_id"],)).fetchone()
+                    if target_map:
+                        with sqlite3.connect(str(DASHBOARD_DATABASE_FILE), timeout=5) as dashboard:
+                            for roll in rolls:
+                                if source_map:
+                                    dashboard.execute("DELETE FROM class_students WHERE class_id=? AND roll=?",
+                                                      (source_map[0], roll))
+                                dashboard.execute("INSERT OR IGNORE INTO class_students(class_id,roll,assigned_at) VALUES(?,?,?)",
+                                                  (target_map[0], roll, datetime.now().isoformat(timespec="seconds")))
+                except sqlite3.Error as sync_error:
+                    messagebox.showwarning("Dashboard Sync", f"Local promotion succeeded, but dashboard class sync failed: {sync_error}", parent=self.root)
+            self.refresh_classes()
+            self.refresh_students()
+            self.status_label.config(text=f"Promoted {len(rolls)} student(s) to {target['semester']}.")
+            messagebox.showinfo("Promotion Complete", f"Moved {len(rolls)} student(s) to {target['semester']} — {target['class_name']}.", parent=self.root)
+        except Exception as error:
+            messagebox.showerror("Promotion Not Completed", str(error), parent=self.root)
 
     # --------------------------------------------------
     # DEACTIVATE STUDENT (SOFT DELETE)

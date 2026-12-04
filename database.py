@@ -79,6 +79,7 @@ def initialize_database():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             roll_number TEXT NOT NULL UNIQUE,
             full_name TEXT NOT NULL,
+            parent_mobile TEXT NOT NULL DEFAULT '',
             section_id INTEGER NOT NULL,
             face_embedding TEXT,
             is_active INTEGER NOT NULL DEFAULT 1,
@@ -113,6 +114,9 @@ def initialize_database():
         );
         """
     )
+    student_columns = {row[1] for row in connection.execute("PRAGMA table_info(students)")}
+    if "parent_mobile" not in student_columns:
+        connection.execute("ALTER TABLE students ADD COLUMN parent_mobile TEXT NOT NULL DEFAULT ''")
 
 
 def seed_default_categories():

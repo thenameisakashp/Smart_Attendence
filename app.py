@@ -102,6 +102,13 @@ def init_db():
         conn.execute("""CREATE TABLE IF NOT EXISTS pending_students (
             roll TEXT PRIMARY KEY, full_name TEXT NOT NULL, created_at TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT 'Register face using the existing student manager')""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS student_contacts (
+            roll TEXT PRIMARY KEY, parent_mobile TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS parent_message_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, roll TEXT NOT NULL,
+            channel TEXT NOT NULL, status TEXT NOT NULL, provider_sid TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            UNIQUE(session_id,roll), FOREIGN KEY(session_id) REFERENCES attendance_sessions(id) ON DELETE CASCADE)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('hod','lecturer')),
@@ -2828,6 +2835,62 @@ def scheduler_tick(now=None):
                 with db() as conn:
                     conn.execute("UPDATE attendance_sessions SET status='failed',process_id=NULL WHERE id=?", (session_id,))
             print(f"[scheduler] Could not launch timetable entry {entry['id']}: {exc}")
+
+    process_parent_notifications()
+
+
+def process_parent_notifications():
+    """Notify guardians once after a completed timetable attendance session."""
+    from parent_notifications import configured_channel, send_absence_alert
+
+    channel = configured_channel()
+    if not channel:
+        return
+    with db() as conn:
+        sessions = conn.execute("""SELECT a.id,a.class_id,a.session_date,c.class_code,s.name AS subject_name
+            FROM attendance_sessions a
+            JOIN classes c ON c.id=a.class_id
+            JOIN subjects s ON s.id=a.subject_id
+            WHERE a.status='completed' AND a.source_timetable_id IS NOT NULL
+            ORDER BY a.completed_at,a.id""").fetchall()
+    student_names = load_students()
+    for sess in sessions:
+        with db() as conn:
+            students = conn.execute("""SELECT cs.roll,sc.parent_mobile
+                FROM class_students cs
+                LEFT JOIN student_contacts sc ON sc.roll=cs.roll
+                LEFT JOIN attendance_records ar ON ar.session_id=? AND ar.roll=cs.roll
+                    AND ar.status IN ('Present','Late')
+                WHERE cs.class_id=? AND ar.roll IS NULL""", (sess['id'], sess['class_id'])).fetchall()
+            for student in students:
+                conn.execute("""INSERT OR IGNORE INTO parent_message_log
+                    (session_id,roll,channel,status,created_at,updated_at)
+                    VALUES(?,?,?,'pending',?,?)""",
+                    (sess['id'], student['roll'], channel, datetime.now().isoformat(timespec='seconds'),
+                     datetime.now().isoformat(timespec='seconds')))
+        for student in students:
+            with db() as conn:
+                log_row = conn.execute("SELECT status FROM parent_message_log WHERE session_id=? AND roll=?",
+                                       (sess['id'], student['roll'])).fetchone()
+            if not log_row or log_row['status'] != 'pending':
+                continue
+            phone = (student['parent_mobile'] or '').strip()
+            if not phone:
+                status, provider_sid, error = 'skipped', '', 'No parent mobile number on file.'
+            else:
+                name = student_names.get(student['roll'], {}).get('name', student['roll'])
+                try:
+                    provider_sid = send_absence_alert(channel, phone, name, sess['class_code'],
+                                                      sess['subject_name'], sess['session_date'])
+                    status, error = 'sent', ''
+                except Exception as exc:
+                    status, provider_sid, error = 'failed', '', str(exc)[:500]
+                    print(f"[notifications] Could not notify roll {student['roll']} for session {sess['id']}: {exc}")
+            with db() as conn:
+                conn.execute("""UPDATE parent_message_log SET channel=?,status=?,provider_sid=?,error=?,updated_at=?
+                    WHERE session_id=? AND roll=? AND status='pending'""",
+                    (channel, status, provider_sid, error, datetime.now().isoformat(timespec='seconds'),
+                     sess['id'], student['roll']))
 
 
 def scheduler_loop():
