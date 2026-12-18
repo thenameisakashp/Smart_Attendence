@@ -25,6 +25,7 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
 ## Important limits
 
 - Face recognition needs the YuNet/SFace ONNX files in `models/` and an accessible webcam. The model files are present in this working copy:
+- 
   - `models/face_detection_yunet_2023mar.onnx`
   - `models/face_recognition_sface_2021dec.onnx`
 - A working webcam is required. Registration and attendance now try camera indexes 0–3 with DirectShow and Media Foundation on Windows. If no device opens, check Windows Settings → Privacy & security → Camera and close other apps using it. Automatic attendance opens a camera window on the computer running `app.py`; the browser itself cannot remotely access that computer's camera through this design.
