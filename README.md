@@ -36,6 +36,7 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
 - The previous standalone daily CSV attendance workflow remains available through `attendance.py`. It is a legacy workflow alongside the new class/session workflow, not the same session database.
 - The application is configured for local use at `127.0.0.1:5000`, not public internet deployment. Review security, consent, privacy, access controls, and institutional policies before using real student biometric data.
 - Absent status in class reports is currently derived from students assigned to the class who have no Present record for that session; it is not inserted as a separate `Absent` row.
+- 
 
 ## Setup on Windows
 
@@ -98,6 +99,7 @@ Attendance camera flows use MediaPipe Face Landmarker with iris landmarks for pa
 - **Pupil micro-movement**: physiological jitter tracking
 
 **Active challenges:**
+
 - Two confirmed blinks
 - One of: mouth open, head turn (left/right), smile, gaze at center
 
