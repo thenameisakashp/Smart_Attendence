@@ -66,19 +66,20 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
 
 1. **Departments & classes:** Create the department, then create a class such as `CSE-4-A`. Set the semester start date; student reports use this date for semester-to-date attendance.
 2. **Students:** Open the class, select **Students**, and use **Register student / capture face**. The existing Tkinter Student Manager opens on the same computer. Choose the matching mirrored class in its class selector and complete registration.
+3. 
    In the Student Manager, select one row and click **Update Selected Student** to change the student's name or guardian number. To advance a cohort after a semester ends, select the students from one class (Ctrl+A after selecting a row selects the visible rows), choose the destination class, and click **Promote to Next Semester**. The destination must be the next semester in the same branch and academic level; for example, Semester 2 can move to Semester 3, while Semester 1 cannot jump to Semester 3. Create/synchronize the destination class before promoting. Promotion is a staff action after semester completion; the app does not infer academic completion dates.
-3. Return to the class Students page and refresh. New students registered through the dashboard are assigned to the matching class automatically. Use **Assign student** for existing or unmapped records.
-4. **Subjects:** Create subjects in the class workspace, or import a timetable that creates/updates subjects.
-5. **Lecturers:** Create lecturer accounts and assign them to a class, optionally restricting them to one subject. Revoke an assignment to remove access.
-6. **Timetable:** Import CSV/XLSX using these headers exactly (case-insensitive):
+4. Return to the class Students page and refresh. New students registered through the dashboard are assigned to the matching class automatically. Use **Assign student** for existing or unmapped records.
+5. **Subjects:** Create subjects in the class workspace, or import a timetable that creates/updates subjects.
+6. **Lecturers:** Create lecturer accounts and assign them to a class, optionally restricting them to one subject. Revoke an assignment to remove access.
+7. **Timetable:** Import CSV/XLSX using these headers exactly (case-insensitive):
 
    `day,subject_code,subject,start_time,end_time,section,room`
 
    Example row: `Monday,21CS43,Data Structures,09:00,10:00,CSE-4-A,Room 101`
 
    The `section` value should match one class code (recommended) or an unambiguous section label. Overlaps for the same class/day are rejected.
-7. **Attendance:** From the main dashboard, use **Open attendance window** to open the original desktop class/subject selector. For class-scoped web sessions and reports, open the class's **Take attendance** page. Timetable sessions launch while `app.py` is running. The camera computer needs a working webcam and Windows desktop camera permission.
-8. **Reports:** Open the class attendance page and select a session report. Save the final roster statuses (Present, Late, Absent, or Excused), then download the session CSV. Review absences before treating them as official.
+8. **Attendance:** From the main dashboard, use **Open attendance window** to open the original desktop class/subject selector. For class-scoped web sessions and reports, open the class's **Take attendance** page. Timetable sessions launch while `app.py` is running. The camera computer needs a working webcam and Windows desktop camera permission.
+9. **Reports:** Open the class attendance page and select a session report. Save the final roster statuses (Present, Late, Absent, or Excused), then download the session CSV. Review absences before treating them as official.
 
 ## Camera liveness check
 
