@@ -3,8 +3,6 @@
 This repository combines a local Flask dashboard with legacy Tkinter student and attendance tools. It supports department/class management, class rosters, face-based attendance, timetable scheduling, lecturer access, and attendance reports. The desktop scripts and dashboard share runtime data under `dataset/` by default.
 
 ## What is connected here
-
-
 - HOD first-time setup and sign-in; passwords are hashed with Werkzeug's `generate_password_hash`.
 - HOD-managed departments and classes.
 - Class-specific student membership. The dashboard opens the existing Tkinter Student Manager for face registration; it does not replace it with a web registration form.
