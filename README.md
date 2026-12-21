@@ -40,7 +40,6 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
 
 1. Install a supported Python version (3.10+) and ensure the Tkinter component is installed.
 2. Open PowerShell in this project folder:
-
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
@@ -53,11 +52,9 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
    - **SFace face recognizer:** `models/face_recognition_sface_2021dec.onnx`
    The Face Landmarker task model is included at `models/face_landmarker.task`.
 4. Start the dashboard:
-
    ```powershell
    python app.py
-   ```
-
+   ``'
    Or double-click `start_dashboard.bat` after creating the environment and installing dependencies.
 5. Open `http://127.0.0.1:5000/setup` in your browser and create the HOD account. After setup, sign in at `http://127.0.0.1:5000/login`.
 
@@ -70,14 +67,13 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
 5. **Subjects:** Create subjects in the class workspace, or import a timetable that creates/updates subjects.
 6. **Lecturers:** Create lecturer accounts and assign them to a class, optionally restricting them to one subject. Revoke an assignment to remove access.
 7. **Timetable:** Import CSV/XLSX using these headers exactly (case-insensitive):
-
-   `day,subject_code,subject,start_time,end_time,section,room`
-
+8. 
+   `day,subject_code,subject,start_time,end_time,section,room
    Example row: `Monday,21CS43,Data Structures,09:00,10:00,CSE-4-A,Room 101`
 
    The `section` value should match one class code (recommended) or an unambiguous section label. Overlaps for the same class/day are rejected.
-8. **Attendance:** From the main dashboard, use **Open attendance window** to open the original desktop class/subject selector. For class-scoped web sessions and reports, open the class's **Take attendance** page. Timetable sessions launch while `app.py` is running. The camera computer needs a working webcam and Windows desktop camera permission.
-9. **Reports:** Open the class attendance page and select a session report. Save the final roster statuses (Present, Late, Absent, or Excused), then download the session CSV. Review absences before treating them as official.
+9. **Attendance:** From the main dashboard, use **Open attendance window** to open the original desktop class/subject selector. For class-scoped web sessions and reports, open the class's **Take attendance** page. Timetable sessions launch while `app.py` is running. The camera computer needs a working webcam and Windows desktop camera permission.
+10. **Reports:** Open the class attendance page and select a session report. Save the final roster statuses (Present, Late, Absent, or Excused), then download the session CSV. Review absences before treating them as official.
 
 ## Camera liveness check
 
