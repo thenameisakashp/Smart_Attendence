@@ -1,6 +1,6 @@
 """Shared constants for the Smart Attendance System."""
 
-# Scheduler catch-up grace period; must match the window used by class_attendance_web.py.
+# Scheduler catch-up grace period for timetable session creation and recovery.
 GRACE_MINUTES = 30
 
 # Face recognition threshold (cosine similarity)

@@ -9,6 +9,8 @@ dataset/face_features.json
 dataset/timetable.json
 dataset/.flask_secret
 dataset/attendance_records/
+dataset/*
+!dataset/.gitkeep
 attendance_records/
 backups/
 *.log

@@ -3,10 +3,11 @@ from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
+from data_paths import DATA_DIR
 
 
 BASE_DIR = Path(__file__).resolve().parent
-LOG_DIR = BASE_DIR / "dataset" / "launch_logs"
+LOG_DIR = DATA_DIR / "launch_logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 log_path = LOG_DIR / f"dashboard_{stamp}.log"
