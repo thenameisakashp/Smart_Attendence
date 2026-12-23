@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Principal Dashboard | Smart Attendance</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="layout">
+    <aside class="sidebar">
+        <div class="brand">
+            <div class="brand-icon">SA</div>
+            <div>
+                <b>Smart Attendance</b>
+                <small>PRINCIPAL WORKSPACE</small>
+            </div>
+        </div>
+        <nav>
+            <span class="nav-label">WORKSPACE</span>
+            <a class="active" href="{{ url_for('principal_dashboard') }}">Dashboard</a>
+            <a href="{{ url_for('principal_dashboard') }}#departments">Departments &amp; Classes</a>
+            <a href="{{ url_for('principal_students_page') }}">All Students</a>
+            <a href="{{ url_for('principal_lecturers_page') }}">All Lecturers</a>
+            <a href="{{ url_for('principal_timetable_page') }}">Timetable</a>
+        </nav>
+        <div class="side-bottom">
+            <div class="user-avatar">{{ session.display_name[0].upper() if session.display_name else 'P' }}</div>
+            <div class="user-info">
+                <b>{{ session.display_name }}</b>
+                <small>Principal</small>
+            </div>
+            <form method="post" action="{{ url_for('logout') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="logout-btn" type="submit">Logout</button>
+            </form>
+        </div>
+    </aside>
+    <main class="main">
+        <div class="topbar">
+            <div>
+                <div class="eyebrow">{{ institution_name }} / PRINCIPAL WORKSPACE</div>
+                <h1>Principal Dashboard</h1>
+                <p>Global overview across all departments. Create HODs, manage departments, and view system-wide attendance.</p>
+            </div>
+            <div class="top-actions">
+                <div class="date-badge">
+                    <small>TODAY</small>
+                    <b>{{ selected_date }}</b>
+                </div>
+                <span class="system-status {{ 'ready' if scheduler_running else 'attention' }}">
+                    <i></i>{{ 'Scheduler active' if scheduler_running else 'Scheduler unavailable' }}
+                </span>
+            </div>
+        </div>
+
+        {% with messages=get_flashed_messages(with_categories=true) %}
+            {% for category,message in messages %}
+                <div class="flash {{ category }}">{{ message }}</div>
+            {% endfor %}
+        {% endwith %}
+
+        <div class="stats">
+            <div class="stat">
+                <label>DEPARTMENTS</label>
+                <strong>{{ departments|length }}</strong>
+                <small>Department workspaces</small>
+            </div>
+            <div class="stat">
+                <label>REGISTERED STUDENTS</label>
+                <strong>{{ total_students }}</strong>
+                <small>Across all departments</small>
+            </div>
+            <div class="stat">
+                <label>PRESENT TODAY</label>
+                <strong>{{ total_present_today }}</strong>
+                <small>All departments combined</small>
+            </div>
+            <div class="stat">
+                <label>ABSENT TODAY</label>
+                <strong>{{ total_absent_today }}</strong>
+                <small>All departments combined</small>
+            </div>
+        </div>
+
+        <div class="panel department-overview" id="departments">
+            <div class="panel-head">
+                <div>
+                    <h3>Department Overview</h3>
+                    <p>Manage HOD assignments and open department workspaces.</p>
+                </div>
+                <span class="pill">{{ departments|length }} departments</span>
+            </div>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>DEPARTMENT</th>
+                            <th>CODE</th>
+                            <th>REGISTERED STUDENTS</th>
+                            <th>PRESENT TODAY</th>
+                            <th>ABSENT TODAY</th>
+                            <th>HOD ASSIGNED</th>
+                            <th>ACTIONS</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for dept in departments %}
+                        <tr>
+                            <td>{{ dept.name }}</td>
+                            <td><code>{{ dept.code }}</code></td>
+                            <td>{{ dept.student_count }}</td>
+                            <td class="present-count">{{ dept.present_today }}</td>
+                            <td class="absent-count">{{ dept.absent_today }}</td>
+                            <td>
+                                {% if dept.hod_name %}
+                                    <span class="badge success">{{ dept.hod_name }}</span>
+                                {% else %}
+                                    <span class="badge warning">NO HOD</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if not dept.hod_user_id %}
+                                <button class="button primary small" onclick="openCreateHodModal('{{ dept.code }}', '{{ dept.name }}')">
+                                    Create HOD
+                                </button>
+                                {% else %}
+                                <a class="button ghost small" href="{{ url_for('principal_department_dashboard', department_id=dept.id) }}">Open Workspace</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Create HOD Modal -->
+        <div id="createHodModal" class="modal" style="display:none">
+            <div class="modal-overlay" onclick="closeModal()"></div>
+            <div class="modal-content">
+                <h3>Create HOD Account for <span id="modalDeptName"></span></h3>
+                <form id="createHodForm" method="post" action="{{ url_for('create_hod') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="department_code" id="department_code">
+
+                    <div class="field">
+                        <label>Full Name</label>
+                        <input type="text" name="display_name" maxlength="120" required>
+                    </div>
+                    <div class="field">
+                        <label>Username</label>
+                        <input type="text" name="username" maxlength="80" autocomplete="username" required>
+                    </div>
+                    <div class="field">
+                        <label>Password (6+ chars: upper, lower, number, symbol)</label>
+                        <input type="password" name="password" minlength="6" pattern="(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9\s]).{6,}" required autocomplete="new-password">
+                    </div>
+                    <div class="field">
+                        <label>Confirm Password</label>
+                        <input type="password" name="confirm_password" minlength="6" required autocomplete="new-password">
+                    </div>
+
+                    <div class="modal-actions">
+                        <button type="button" class="button ghost" onclick="closeModal()">Cancel</button>
+                        <button type="submit" class="button primary">Create HOD Account</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <footer>SMART ATTENDANCE <span>•</span> PRINCIPAL WORKSPACE</footer>
+    </main>
+</div>
+
+<script>
+    function openCreateHodModal(code, name) {
+        document.getElementById('department_code').value = code;
+        document.getElementById('modalDeptName').textContent = name;
+        document.getElementById('createHodModal').style.display = 'flex';
+    }
+
+    function closeModal() {
+        document.getElementById('createHodModal').style.display = 'none';
+    }
+</script>
+</body>
+</html>

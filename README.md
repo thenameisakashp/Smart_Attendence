@@ -3,6 +3,8 @@
 This repository combines a local Flask dashboard with legacy Tkinter student and attendance tools. It supports department/class management, class rosters, face-based attendance, timetable scheduling, lecturer access, and attendance reports. The desktop scripts and dashboard share runtime data under `dataset/` by default.
 
 ## What is connected here
+
+
 - HOD first-time setup and sign-in; passwords are hashed with Werkzeug's `generate_password_hash`.
 - HOD-managed departments and classes.
 - Class-specific student membership. The dashboard opens the existing Tkinter Student Manager for face registration; it does not replace it with a web registration form.
@@ -31,7 +33,7 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
 - Parent alerts are disabled until a Twilio channel is configured in the environment: `PARENT_NOTIFY_CHANNEL=sms` or `whatsapp`, plus `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`. SMS also needs `TWILIO_SMS_FROM`; WhatsApp needs `TWILIO_WHATSAPP_FROM` and `TWILIO_WHATSAPP_CONTENT_SID` for an approved template. The WhatsApp template must use four variables in order: student name, class code, subject, session date. Alerts are sent only after the attendance session completes (camera closed with Q/Esc or timed out), not at the class start. Failed or missing-number deliveries are logged and are not automatically retried.
 - The 30-minute window is a scheduler catch-up grace period and the attendance window stays open until the scheduled end plus 30 minutes. The user can finish early with **Q** or **Esc** in the camera window.
 - Accessory detection is not implemented by YuNet/SFace; these models are not accessory classifiers.
-- The previous standalone daily CSV attendance workflow remains available through `attendance.py`. It is a legacy workflow alongside the new class/session workflow, not the same session database.
+- Legacy desktop registration and attendance data remains available through the shared SQLite database and face-feature store. The class/session dashboard is the supported web workflow.
 - The application is configured for local use at `127.0.0.1:5000`, not public internet deployment. Review security, consent, privacy, access controls, and institutional policies before using real student biometric data.
 - Absent status in class reports is currently derived from students assigned to the class who have no Present record for that session; it is not inserted as a separate `Absent` row.
 - 
@@ -56,7 +58,7 @@ This repository combines a local Flask dashboard with legacy Tkinter student and
    python app.py
    ``'
    Or double-click `start_dashboard.bat` after creating the environment and installing dependencies.
-5. Open `http://127.0.0.1:5000/setup` in your browser and create the HOD account. After setup, sign in at `http://127.0.0.1:5000/login`.
+5. Open `http://127.0.0.1:5000/setup` in your browser and create the Principal account. After setup, sign in at `http://127.0.0.1:5000/login`.
 
 ## Recommended first-time workflow
 
@@ -125,10 +127,9 @@ The original Tkinter tools use a separate SQLite database with their own schema 
 
 - `app.py` — Flask routes, authentication, dashboard, timetable scheduler, and reports.
 - `templates/`, `static/` — Jinja pages, styles, and dashboard assets.
-- `student_manager.py`, `register_student.py` — desktop student and face registration tools.
-- `attendance.py`, `class_attendance.py`, `class_attendance_web.py` — legacy daily and class/session attendance workflows.
-- `database.py`, `class_manager.py`, `timetable_manager.py` — desktop data and timetable utilities.
-- `camera_utils.py`, `face_detection.py`, `liveness.py` — camera, face, and liveness helpers.
+- `student_manager.py` — desktop student and face registration tool.
+- `app.py` — Flask dashboard, authentication, authorization, timetable scheduler, and reporting.
+- `database.py`, `camera_utils.py`, `liveness.py` — desktop database, camera, and liveness helpers.
 - `models/` — Face Landmarker model is included; YuNet and SFace ONNX models must be supplied separately.
 - `dataset/` — local databases, face features, timetables, attendance records, and launch logs (runtime data; do not publish).
 - `backups/` — local backups, excluded from source control.

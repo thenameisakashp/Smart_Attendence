@@ -1,41 +1,52 @@
 <!doctype html>
 <html lang="en">
-    <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Sign in | Smart Attendance</title>
-        <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='login-glass-hover-2') }}">
-    </head>
-    <body class="login-body">
-        <main class="login-card">
-            <div class="brand-icon large">SA</div>
-            <div class="eyebrow">SMART ATTENDANCE SYSTEM</div>
-            <h1>Government Engineering College<br>Hassan</h1>
-            <p>Sign in with your College account.</p>
-            {% if error %}
-                <div class="flash error">{{ error }}</div>
-            {% endif %}
-            <form method="post" autocomplete="off"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <label>
-                    Username
-                    <input name="username" autocomplete="off" required>
-                </label>
-                <label>
-                    Password
-                    <input type="password" name="password" autocomplete="off" required>
-                </label>
-                <button class="button primary full">Sign in</button>
-            </form>
-            <div class="login-reset-link-wrap"><a class="button ghost full login-reset-button" href="{{ url_for('reset_password') }}">Forgot password? Reset it</a></div>
-            {% if not has_users %}
-                <div class="login-hint">
-                    First time here? 
-                    <a href="{{ url_for('setup') }}">Set up the account</a>.
-                </div>
-            {% endif %}
-            <div class="login-hint">
-                Your dashboard is determined by your assigned role.
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Principal Sign In | Smart Attendance</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="login-body">
+    <main class="login-card">
+        <div class="brand-icon large">SA</div>
+        <div class="eyebrow">SMART ATTENDANCE</div>
+        <h1>Principal Sign In</h1>
+        <p>Sign in to access the principal dashboard and manage the institution.</p>
+
+        {% if error %}
+            <div class="flash error">{{ error }}</div>
+        {% endif %}
+
+        <form method="post" autocomplete="on">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+            <div class="field">
+                <label for="username">Username</label>
+                <input id="username" type="text" name="username" autocomplete="username" required autofocus>
             </div>
-        </main>
-    </body>
+
+            <div class="field">
+                <label for="password">Password</label>
+                <input id="password" type="password" name="password" autocomplete="current-password" required>
+            </div>
+
+            <button class="button primary full" type="submit">Sign In as Principal</button>
+        </form>
+
+        <div class="login-hint">
+            <a class="text-link" href="{{ url_for('reset_password', role='principal') }}">Forgot password? Reset it</a>
+        </div>
+
+        {% if not has_users %}
+            <div class="login-hint">
+                First time here? <a href="{{ url_for('setup') }}">Set up the Principal account</a>.
+            </div>
+        {% endif %}
+
+        <div class="login-hint" style="margin-top: 1rem;">
+            <a class="text-link" href="{{ url_for('hod_login') }}">HOD Login →</a> |
+            <a class="text-link" href="{{ url_for('lecturer_login') }}">Lecturer Login →</a>
+        </div>
+    </main>
+</body>
 </html>

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Lecturer Sign In | Smart Attendance</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="login-body">
+    <main class="login-card">
+        <div class="brand-icon large">SA</div>
+        <div class="eyebrow">LECTURER WORKSPACE</div>
+        <h1>Lecturer Sign In</h1>
+        <p>Sign in to access your assigned classes and take attendance.</p>
+
+        {% if error %}
+            <div class="flash error">{{ error }}</div>
+        {% endif %}
+
+        <form method="post" autocomplete="on">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+            <div class="field">
+                <label for="username">Username</label>
+                <input id="username" type="text" name="username" autocomplete="username" required autofocus>
+            </div>
+
+            <div class="field">
+                <label for="password">Password</label>
+                <input id="password" type="password" name="password" autocomplete="current-password" required>
+            </div>
+
+            <button class="button primary full" type="submit">Sign In as Lecturer</button>
+        </form>
+
+        <div class="login-hint">
+            <a class="text-link" href="{{ url_for('reset_password', role='lecturer') }}">Forgot password? Reset it</a>
+        </div>
+
+        <div class="login-hint" style="margin-top: 1rem;">
+            <a class="text-link" href="{{ url_for('login') }}">← Principal Login</a> |
+            <a class="text-link" href="{{ url_for('hod_login') }}">HOD Login →</a>
+        </div>
+    </main>
+</body>
+</html>

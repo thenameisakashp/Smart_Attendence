@@ -13,6 +13,10 @@ attendance_records/
 backups/
 *.log
 .env
+*.db
+*.db-shm
+*.db-wal
+cookies*.txt
 
 # Claude Code local settings
 .claude/

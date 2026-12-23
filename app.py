@@ -111,9 +111,9 @@ def init_db():
             UNIQUE(session_id,roll), FOREIGN KEY(session_id) REFERENCES attendance_sessions(id) ON DELETE CASCADE)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('hod','lecturer')),
+            password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('hod','lecturer','principal')),
             display_name TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL)""")
+            created_at TEXT NOT NULL, department TEXT)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS institution_profile (
             id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL, code TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL)""")
@@ -133,7 +133,9 @@ def init_db():
             code TEXT NOT NULL UNIQUE COLLATE NOCASE,
             name TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL)""")
+            hod_user_id INTEGER,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(hod_user_id) REFERENCES users(id) ON DELETE SET NULL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS class_students (
             class_id INTEGER NOT NULL,
             roll TEXT NOT NULL,
@@ -197,6 +199,12 @@ def init_db():
 
         session_columns = {row[1] for row in conn.execute("PRAGMA table_info(attendance_sessions)")}
         class_columns = {row[1] for row in conn.execute("PRAGMA table_info(classes)")}
+        user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+        department_columns = {row[1] for row in conn.execute("PRAGMA table_info(departments)")}
+        if "department" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN department TEXT")
+        if "hod_user_id" not in department_columns:
+            conn.execute("ALTER TABLE departments ADD COLUMN hod_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
         if "semester_start_date" not in class_columns:
             conn.execute("ALTER TABLE classes ADD COLUMN semester_start_date TEXT NOT NULL DEFAULT ''")
         if "process_id" not in session_columns:
@@ -285,6 +293,33 @@ def role_required(*roles):
     return decorator
 
 
+def get_hod_department():
+    """Get the department code assigned to the current HOD user."""
+    if session.get("role") != "hod":
+        return None
+    with db() as conn:
+        user = conn.execute("SELECT department FROM users WHERE id=?", (session["user_id"],)).fetchone()
+    return user["department"] if user and user["department"] else None
+
+
+def hod_department_required(fn):
+    """Decorator to enforce HOD department isolation.
+
+    For HOD users, ensures they can only access their assigned department.
+    For non-HOD users (principal, lecturer), allows access without department filtering.
+    """
+    @wraps(fn)
+    @role_required("hod")
+    def wrapped(*args, **kwargs):
+        hod_dept = get_hod_department()
+        if not hod_dept:
+            flash("No department assigned to your account. Contact the Principal.", "error")
+            return redirect(url_for("index"))
+        # Pass the department to the route function
+        return fn(*args, hod_department=hod_dept, **kwargs)
+    return wrapped
+
+
 def audit(action, target_type="", target_id="", details=""):
     """Write a small audit event without allowing logging failures to break a request or scheduler thread."""
     try:
@@ -335,8 +370,28 @@ def set_setting(key, value, description=""):
 
 
 def class_access_allowed(class_id):
-    if session.get("role") == "hod":
+    if session.get("role") == "principal":
         return True
+    if session.get("role") == "hod":
+        # HODs can only access classes in their assigned department
+        hod_dept = get_hod_department()
+        if not hod_dept:
+            return False
+        with db() as conn:
+            class_dept = conn.execute(
+                "SELECT department FROM classes WHERE id=?", (class_id,)
+            ).fetchone()
+            department = conn.execute(
+                "SELECT code,name FROM departments WHERE upper(trim(code))=upper(trim(?)) "
+                "OR upper(trim(name))=upper(trim(?)) LIMIT 1",
+                (hod_dept, hod_dept),
+            ).fetchone()
+        if not class_dept:
+            return False
+        allowed_departments = {hod_dept.strip().casefold()}
+        if department:
+            allowed_departments.update({department["code"].strip().casefold(), department["name"].strip().casefold()})
+        return class_dept["department"].strip().casefold() in allowed_departments
     if session.get("role") != "lecturer":
         return False
     with db() as conn:
@@ -877,11 +932,12 @@ def setup():
             error = "Passwords do not match."
         else:
             with db() as conn:
-                conn.execute("INSERT INTO institution_profile(id,name,code,created_at) VALUES(1,?,?,?)",
+                conn.execute("""INSERT INTO institution_profile(id,name,code,created_at) VALUES(1,?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET name=excluded.name,code=excluded.code""",
                              (institution_name, institution_code, datetime.now().isoformat(timespec="seconds")))
                 conn.execute("INSERT INTO users(username,password_hash,role,display_name,created_at) VALUES(?,?,?,?,?)",
-                             (username, generate_password_hash(password), "hod", display_name, datetime.now().isoformat(timespec="seconds")))
-            flash("HOD account created. Sign in to continue.", "success")
+                             (username, generate_password_hash(password), "principal", display_name, datetime.now().isoformat(timespec="seconds")))
+            flash("Principal account created. Sign in to continue.", "success")
             return redirect(url_for("login"))
     return render_template("setup.html", error=error)
 
@@ -889,67 +945,343 @@ def setup():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if session.get("user_id"):
-        return redirect(url_for("index" if session.get("role") == "hod" else "lecturer_dashboard"))
+        if session.get("role") == "principal":
+            return redirect(url_for("principal_dashboard"))
+        elif session.get("role") == "hod":
+            return redirect(url_for("index"))
+        else:
+            return redirect(url_for("lecturer_dashboard"))
     error = None
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
         with db() as conn:
-            user = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            user = conn.execute("SELECT * FROM users WHERE username=? AND role='principal'", (username,)).fetchone()
         if user and user["is_active"] and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
             session["display_name"] = user["display_name"]
             session["role"] = user["role"]
-            destination = "index" if user["role"] == "hod" else "lecturer_dashboard"
-            return redirect(url_for(destination))
+            if user["role"] == "principal":
+                return redirect(url_for("principal_dashboard"))
+            elif user["role"] == "hod":
+                return redirect(url_for("index"))
+            else:
+                return redirect(url_for("lecturer_dashboard"))
         error = "Invalid username or password, or account disabled."
     with db() as conn:
         has_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0
     return render_template("login.html", error=error, has_users=has_users)
 
 
-@app.route("/reset-password", methods=["GET", "POST"])
-def reset_password():
-    """Let an HOD verify their credentials before resetting an account password."""
+@app.route("/hod-login", methods=["GET", "POST"])
+def hod_login():
+    """Separate login page for HOD accounts."""
+    if session.get("user_id"):
+        if session.get("role") == "hod":
+            return redirect(url_for("index"))
+        elif session.get("role") == "principal":
+            return redirect(url_for("principal_dashboard"))
+        else:
+            return redirect(url_for("lecturer_dashboard"))
     error = None
     if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        with db() as conn:
+            user = conn.execute("SELECT * FROM users WHERE username=? AND role='hod'", (username,)).fetchone()
+        if user and user["is_active"] and check_password_hash(user["password_hash"], password):
+            if not user["department"]:
+                error = "This HOD account has no department assigned. Contact the Principal."
+            else:
+                with db() as conn:
+                    dept = conn.execute("SELECT id FROM departments WHERE upper(trim(code))=upper(trim(?)) OR upper(trim(name))=upper(trim(?)) LIMIT 1",
+                                        (user["department"], user["department"])).fetchone()
+                if not dept:
+                    error = "The department assigned to this HOD account is unavailable. Contact the Principal."
+                else:
+                    session.clear()
+                    session["user_id"] = user["id"]
+                    session["username"] = user["username"]
+                    session["display_name"] = user["display_name"]
+                    session["role"] = user["role"]
+                    return redirect(url_for("department_dashboard", department_id=dept["id"]))
+        else:
+            error = "Invalid HOD username or password, or account disabled."
+    return render_template("hod_login.html", error=error)
+
+
+@app.route("/lecturer-login", methods=["GET", "POST"])
+def lecturer_login():
+    """Separate login page for Lecturer accounts."""
+    if session.get("user_id"):
+        if session.get("role") == "lecturer":
+            return redirect(url_for("lecturer_dashboard"))
+        elif session.get("role") == "principal":
+            return redirect(url_for("principal_dashboard"))
+        else:
+            return redirect(url_for("index"))
+    error = None
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        with db() as conn:
+            user = conn.execute("SELECT * FROM users WHERE username=? AND role='lecturer'", (username,)).fetchone()
+        if user and user["is_active"] and check_password_hash(user["password_hash"], password):
+            session.clear()
+            session["user_id"] = user["id"]
+            session["username"] = user["username"]
+            session["display_name"] = user["display_name"]
+            session["role"] = user["role"]
+            return redirect(url_for("lecturer_dashboard"))
+        error = "Invalid Lecturer username or password, or account disabled."
+    return render_template("lecturer_login.html", error=error)
+
+
+@app.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    """Password reset for all roles: Principal (self), HOD (self + others), Lecturer (requests HOD verification)."""
+    error = None
+    success = None
+    role = request.args.get("role", "").strip()  # principal, hod, or lecturer
+
+    if request.method == "POST":
         target_username = request.form.get("target_username", "").strip()
-        hod_username = request.form.get("hod_username", "").strip()
-        hod_password = request.form.get("hod_password", "")
         new_password = request.form.get("new_password", "")
         confirm_password = request.form.get("confirm_password", "")
+        verifying_username = request.form.get("verifying_username", "").strip()
+        verifying_password = request.form.get("verifying_password", "")
 
-        if not target_username or not hod_username or not hod_password:
-            error = "Enter the account username and HOD verification details."
+        # Determine the verifying role from form or URL
+        verifying_role = request.form.get("verifying_role", role)
+
+        if not target_username:
+            error = "Enter the account username to reset."
         elif not password_meets_policy(new_password):
             error = "New password must be at least 6 characters and include uppercase and lowercase letters, a number, and a special character."
         elif new_password != confirm_password:
             error = "The new passwords do not match."
         else:
             with db() as conn:
-                hod = conn.execute("SELECT * FROM users WHERE username=? AND role='hod'", (hod_username,)).fetchone()
-                target = conn.execute("SELECT id,username,is_active FROM users WHERE username=?", (target_username,)).fetchone()
-                if not hod or not hod["is_active"] or not check_password_hash(hod["password_hash"], hod_password):
-                    error = "HOD verification failed. Check the HOD username and current password."
-                elif not target or not target["is_active"]:
+                target = conn.execute("SELECT id, username, password_hash, role, is_active FROM users WHERE username=?", (target_username,)).fetchone()
+
+                if not target or not target["is_active"]:
                     error = "That active account could not be found."
                 else:
-                    conn.execute("UPDATE users SET password_hash=? WHERE id=?",
-                                 (generate_password_hash(new_password), target["id"]))
-            if not error:
-                audit("password_reset", "user", target["username"], f"Verified by HOD {hod['username']}")
-                flash("Password reset successfully. Sign in with the new password.", "success")
-                return redirect(url_for("login"))
-    return render_template("reset_password.html", error=error)
+                    # Principal: self-service reset (no higher authority)
+                    if target["role"] == "principal" and verifying_role == "principal":
+                        if target_username != verifying_username:
+                            error = "Principal can only reset their own password."
+                        elif not check_password_hash(target["password_hash"], verifying_password):
+                            error = "Current password is incorrect."
+                        else:
+                            conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                                         (generate_password_hash(new_password), target["id"]))
+                            audit("password_reset", "user", target["username"], "Self-service reset by Principal")
+                            success = "Password reset successfully. Sign in with the new password."
+
+                    # HOD: can reset any user's password with their HOD credentials
+                    elif verifying_role == "hod":
+                        if not verifying_username or not verifying_password:
+                            error = "Enter your HOD username and current password to verify."
+                        else:
+                            hod = conn.execute("SELECT * FROM users WHERE username=? AND role='hod'", (verifying_username,)).fetchone()
+                            if not hod or not hod["is_active"] or not check_password_hash(hod["password_hash"], verifying_password):
+                                error = "HOD verification failed. Check the HOD username and current password."
+                            else:
+                                conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                                             (generate_password_hash(new_password), target["id"]))
+                                audit("password_reset", "user", target["username"], f"Verified by HOD {hod['username']}")
+                                success = "Password reset successfully. Sign in with the new password."
+
+                    # Lecturer: requests reset, requires HOD verification
+                    elif target["role"] == "lecturer" and verifying_role == "lecturer":
+                        if not verifying_username or not verifying_password:
+                            error = "Enter the HOD's username and password to authorize this reset."
+                        else:
+                            hod = conn.execute("SELECT * FROM users WHERE username=? AND role='hod'", (verifying_username,)).fetchone()
+                            if not hod or not hod["is_active"] or not check_password_hash(hod["password_hash"], verifying_password):
+                                error = "HOD verification failed. Check the HOD username and current password."
+                            else:
+                                conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                                             (generate_password_hash(new_password), target["id"]))
+                                audit("password_reset", "user", target["username"], f"Lecturer reset verified by HOD {hod['username']}")
+                                success = "Password reset successfully. Sign in with the new password."
+                    else:
+                        error = "Invalid reset request for this role."
+
+            if success:
+                flash(success, "success")
+                # Redirect to appropriate login page based on target role
+                if target["role"] == "principal":
+                    return redirect(url_for("login"))
+                elif target["role"] == "hod":
+                    return redirect(url_for("hod_login"))
+                else:
+                    return redirect(url_for("lecturer_login"))
+
+    return render_template("reset_password.html", error=error, role=role)
 
 
 @app.post("/logout")
 @login_required
 def logout():
+    role = session.get("role")
     session.clear()
-    return redirect(url_for("login"))
+    login_endpoint = {"hod": "hod_login", "lecturer": "lecturer_login"}.get(role, "login")
+    return redirect(url_for(login_endpoint))
+
+
+@app.route("/principal")
+@role_required("principal")
+def principal_dashboard():
+    """Principal dashboard showing global statistics across all departments."""
+    today = date.today().isoformat()
+
+    with db() as conn:
+        # Get all departments with their stats
+        departments = conn.execute("""
+            SELECT d.*,
+                (SELECT COUNT(*) FROM classes c
+                 WHERE upper(c.department)=upper(d.code) OR upper(c.department)=upper(d.name)) as class_count,
+                u.display_name as hod_name
+            FROM departments d
+            LEFT JOIN users u ON u.id = d.hod_user_id
+            ORDER BY d.name COLLATE NOCASE
+        """).fetchall()
+
+        # Calculate stats for each department
+        dept_stats = []
+        total_students = 0
+        total_present_today = 0
+        total_absent_today = 0
+
+        for dept in departments:
+            # Count students in this department
+            student_count = conn.execute("""
+                SELECT COUNT(DISTINCT cs.roll)
+                FROM class_students cs
+                JOIN classes c ON c.id = cs.class_id
+                WHERE upper(c.department)=upper(?) OR upper(c.department)=upper(?)
+            """, (dept["code"], dept["name"])).fetchone()[0] or 0
+
+            # Get present/absent for today
+            present_count = 0
+            absent_count = 0
+
+            # Get sessions for today in this department
+            sessions = conn.execute("""
+                SELECT a.id FROM attendance_sessions a
+                JOIN classes c ON c.id = a.class_id
+                WHERE a.session_date = ? AND a.status = 'completed'
+                AND (upper(c.department)=upper(?) OR upper(c.department)=upper(?))
+            """, (today, dept["code"], dept["name"])).fetchall()
+
+            if sessions:
+                session_ids = [s["id"] for s in sessions]
+                placeholders = ",".join("?" for _ in session_ids)
+
+                # Present count
+                present_rows = conn.execute(f"""
+                    SELECT COUNT(DISTINCT ar.roll)
+                    FROM attendance_records ar
+                    JOIN class_students cs ON cs.roll = ar.roll
+                    JOIN classes c ON c.id = cs.class_id
+                    WHERE ar.session_id IN ({placeholders})
+                    AND ar.status IN ('Present', 'Late')
+                    AND (upper(c.department)=upper(?) OR upper(c.department)=upper(?))
+                """, (*session_ids, dept["code"], dept["name"])).fetchone()
+                present_count = present_rows[0] if present_rows else 0
+
+                # Total students in those sessions
+                total_in_sessions = conn.execute(f"""
+                    SELECT COUNT(DISTINCT cs.roll)
+                    FROM class_students cs
+                    JOIN classes c ON c.id = cs.class_id
+                    WHERE cs.class_id IN (
+                        SELECT DISTINCT class_id FROM attendance_sessions WHERE id IN ({placeholders})
+                    )
+                    AND (upper(c.department)=upper(?) OR upper(c.department)=upper(?))
+                """, (*session_ids, dept["code"], dept["name"])).fetchone()
+                total_in_sessions = total_in_sessions[0] if total_in_sessions else 0
+                absent_count = max(total_in_sessions - present_count, 0)
+
+            dept_stats.append({
+                "id": dept["id"],
+                "code": dept["code"],
+                "name": dept["name"],
+                "hod_user_id": dept["hod_user_id"],
+                "hod_name": dept["hod_name"],
+                "student_count": student_count,
+                "present_today": present_count,
+                "absent_today": absent_count
+            })
+
+            total_students += student_count
+            total_present_today += present_count
+            total_absent_today += absent_count
+
+    import threading
+    scheduler_running = any(thread.name == "attendance-scheduler" and thread.is_alive()
+                            for thread in threading.enumerate())
+    return render_template("principal_dashboard.html",
+                           departments=dept_stats,
+                           total_students=total_students,
+                           total_present_today=total_present_today,
+                           total_absent_today=total_absent_today,
+                           selected_date=today,
+                           scheduler_running=scheduler_running,
+                           display_name=session.get("display_name", "Principal"),
+                           username=session.get("username", ""))
+
+
+@app.post("/principal/create-hod")
+@role_required("principal")
+def create_hod():
+    """Create an HOD account and assign to a department."""
+    department_code = request.form.get("department_code", "").strip().upper()
+    display_name = request.form.get("display_name", "").strip()
+    username = request.form.get("username", "").strip()
+    password = request.form.get("password", "")
+    confirm = request.form.get("confirm_password", "")
+
+    error = None
+    if not department_code or not display_name or not username or not password:
+        error = "All fields are required."
+    elif not password_meets_policy(password):
+        error = "Password must be at least 6 characters and include uppercase and lowercase letters, a number, and a special character."
+    elif password != confirm:
+        error = "Passwords do not match."
+    else:
+        with db() as conn:
+            # Check if department exists
+            dept = conn.execute("SELECT * FROM departments WHERE code=?", (department_code,)).fetchone()
+            if not dept:
+                error = "Department not found."
+            elif dept["hod_user_id"]:
+                error = "This department already has an HOD assigned."
+            else:
+                # Check username uniqueness
+                existing = conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone()
+                if existing:
+                    error = "Username already exists."
+                else:
+                    # Create HOD user
+                    cursor = conn.execute("INSERT INTO users(username,password_hash,role,display_name,created_at,department) VALUES(?,?,?,?,?,?)",
+                                         (username, generate_password_hash(password), "hod", display_name, datetime.now().isoformat(timespec="seconds"), department_code))
+                    hod_user_id = cursor.lastrowid
+
+                    # Update department with HOD
+                    conn.execute("UPDATE departments SET hod_user_id=? WHERE code=?", (hod_user_id, department_code))
+
+                    audit("hod_created", "user", username, f"Created by Principal for department {department_code}")
+                    flash(f"HOD account created for {department_code}. You can now manage this department's workspace.", "success")
+                    return redirect(url_for("principal_department_dashboard", department_id=dept["id"]))
+
+    if error:
+        flash(error, "error")
+    return redirect(url_for("principal_dashboard"))
 
 
 @app.route("/lecturer")
@@ -1082,6 +1414,9 @@ def launch_student_manager():
         return redirect(next_path)
     if session.get("role") == "lecturer":
         return redirect(url_for("lecturer_dashboard"))
+    if session.get("role") != "hod":
+        session.clear()
+        return redirect(url_for("login"))
     return redirect(url_for("students_page"))
 
 
@@ -1189,22 +1524,48 @@ def _build_lecture_rows(selected_date):
 
 
 @app.route("/")
-@role_required("hod")
+@login_required
 def index():
+    if session.get("role") == "principal":
+        return redirect(url_for("principal_dashboard"))
+    elif session.get("role") == "lecturer":
+        return redirect(url_for("lecturer_dashboard"))
+
     selected_date = request.args.get("date", date.today().isoformat())
     try:
         datetime.strptime(selected_date, "%Y-%m-%d")
     except ValueError:
         selected_date = date.today().isoformat()
     with db() as conn:
-        departments = conn.execute("""SELECT d.id,d.code,d.name,
-            COUNT(c.id) AS class_count
-            FROM departments d LEFT JOIN classes c
-                ON upper(c.department)=upper(d.code) OR upper(c.department)=upper(d.name)
-            GROUP BY d.id,d.code,d.name
-            ORDER BY d.name COLLATE NOCASE""").fetchall()
+        user = conn.execute("SELECT * FROM users WHERE id=?", (session["user_id"],)).fetchone()
+        assigned_dept_code = user["department"] if user else None
+        if assigned_dept_code:
+            departments = conn.execute("""SELECT d.id,d.code,d.name,
+                COUNT(c.id) AS class_count
+                FROM departments d LEFT JOIN classes c
+                    ON upper(c.department)=upper(d.code) OR upper(c.department)=upper(d.name)
+                WHERE upper(d.code)=upper(?) OR upper(d.name)=upper(?)
+                GROUP BY d.id,d.code,d.name
+                ORDER BY d.name COLLATE NOCASE""", (assigned_dept_code, assigned_dept_code)).fetchall()
+
+    if not assigned_dept_code:
+        session.clear()
+        return render_template("forbidden.html"), 403
+
     data = dashboard_data(selected_date, "")
+    if assigned_dept_code:
+        filtered_rows = [r for r in data["rows"] if any(m["department"].casefold() == assigned_dept_code.casefold() for m in r["memberships"])]
+        data["rows"] = filtered_rows
+        data["total"] = len(filtered_rows)
+        enrolled_present = sum(1 for r in filtered_rows if r["status"].casefold() in {"present", "late"})
+        data["present"] = enrolled_present
+        data["absent"] = max(data["total"] - enrolled_present, 0)
+        data["rate"] = round(enrolled_present / data["total"] * 100) if data["total"] else 0
+
     recent_sessions = class_attendance_summaries(selected_date)[:5]
+    if assigned_dept_code:
+        recent_sessions = [s for s in recent_sessions if s["department"].casefold() == assigned_dept_code.casefold()]
+
     import threading
     scheduler_running = any(thread.name == "attendance-scheduler" and thread.is_alive()
                             for thread in threading.enumerate())
@@ -1217,8 +1578,8 @@ def index():
 
 
 @app.get("/api/analytics")
-@role_required("hod")
-def analytics_api():
+@hod_department_required
+def analytics_api(hod_department):
     days = []
     for i in range(13, -1, -1):
         d = date.today() - timedelta(days=i)
@@ -1244,13 +1605,17 @@ def analytics_api():
 
 
 @app.route("/departments", methods=["GET", "POST"])
-@role_required("hod")
-def department_management():
+@hod_department_required
+def department_management(hod_department):
+    # HODs can only manage their assigned department
     if request.method == "POST":
         code = request.form.get("code", "").strip().upper()
         name = request.form.get("name", "").strip()
         description = request.form.get("description", "").strip()
-        if not code or not name:
+        # Verify the department code matches the HOD's assigned department
+        if code.casefold() != hod_department.casefold():
+            flash("You can only manage your assigned department.", "error")
+        elif not code or not name:
             flash("Enter both a department code and name.", "error")
         elif len(code) > 20 or len(name) > 120 or len(description) > 240:
             flash("A department field is too long.", "error")
@@ -1272,18 +1637,24 @@ def department_management():
     with db() as conn:
         departments = conn.execute("""SELECT d.*,
             (SELECT COUNT(*) FROM classes c WHERE upper(c.department)=upper(d.code) OR upper(c.department)=upper(d.name)) AS class_count
-            FROM departments d ORDER BY d.name COLLATE NOCASE""").fetchall()
+            FROM departments d
+            WHERE upper(d.code)=upper(?) OR upper(d.name)=upper(?)
+            ORDER BY d.name COLLATE NOCASE""", (hod_department, hod_department)).fetchall()
     return render_template("departments.html", departments=departments,
                            admin_user=session.get("username", "hod"))
 
 
 @app.get("/departments/<int:department_id>")
-@role_required("hod")
-def department_dashboard(department_id):
+@hod_department_required
+def department_dashboard(department_id, hod_department):
     with db() as conn:
         department = conn.execute("SELECT * FROM departments WHERE id=?", (department_id,)).fetchone()
         if not department:
             flash("Department not found.", "error")
+            return redirect(url_for("index"))
+        # Verify the department belongs to this HOD
+        if department["code"].strip().casefold() != hod_department.strip().casefold() and department["name"].strip().casefold() != hod_department.strip().casefold():
+            flash("You can only access your assigned department.", "error")
             return redirect(url_for("index"))
         classes = conn.execute("""SELECT c.*,
             (SELECT COUNT(*) FROM class_students cs WHERE cs.class_id=c.id) AS student_count,
@@ -1302,9 +1673,313 @@ def department_dashboard(department_id):
                            admin_user=session.get("username", "hod"))
 
 
+@app.get("/principal/departments/<int:department_id>")
+@role_required("principal")
+def principal_department_dashboard(department_id):
+    """Principal can view any department's workspace to manage it after creating an HOD."""
+    with db() as conn:
+        department = conn.execute("SELECT * FROM departments WHERE id=?", (department_id,)).fetchone()
+        if not department:
+            flash("Department not found.", "error")
+            return redirect(url_for("principal_dashboard"))
+        classes = conn.execute("""SELECT c.*,
+            (SELECT COUNT(*) FROM class_students cs WHERE cs.class_id=c.id) AS student_count,
+            (SELECT COUNT(*) FROM subjects s WHERE s.class_id=c.id) AS subject_count,
+            (SELECT COUNT(*) FROM timetable_entries t WHERE t.class_id=c.id) AS timetable_count,
+            (SELECT COUNT(*) FROM attendance_sessions a WHERE a.class_id=c.id) AS session_count
+            FROM classes c
+            WHERE upper(c.department)=upper(?) OR upper(c.department)=upper(?)
+            ORDER BY c.semester,c.section,c.academic_year,c.class_code""",
+            (department["code"], department["name"])).fetchall()
+    department_schedule = [row for row in _build_lecture_rows(date.today().isoformat())
+                           if row["department"].strip().casefold() in
+                           {department["code"].strip().casefold(), department["name"].strip().casefold()}]
+    return render_template("department_dashboard.html", department=department, classes=classes,
+                           department_schedule=department_schedule,
+                           admin_user=session.get("username", "principal"))
+
+
+@app.route("/principal/departments/<int:department_id>/classes", methods=["GET", "POST"])
+@role_required("principal")
+def principal_class_management(department_id):
+    """Principal can manage classes in any department."""
+    with db() as conn:
+        department = conn.execute("SELECT * FROM departments WHERE id=?", (department_id,)).fetchone()
+    if not department:
+        flash("Department not found.", "error")
+        return redirect(url_for("principal_dashboard"))
+    if request.method == "POST":
+        class_code = request.form.get("class_code", "").strip().upper()
+        section = request.form.get("section", "").strip().upper()
+        academic_year = request.form.get("academic_year", "").strip()
+        semester_text = request.form.get("semester", "").strip()
+        semester_start_date = request.form.get("semester_start_date", "").strip()
+        try:
+            date.fromisoformat(semester_start_date)
+        except ValueError:
+            semester_start_date = ""
+        if not all([class_code, section, academic_year, semester_text, semester_start_date]):
+            flash("Complete all class fields, including the semester start date.", "error")
+        elif any(len(value) > limit for value, limit in [(class_code, 40), (section, 20), (academic_year, 20)]):
+            flash("One or more class fields are too long.", "error")
+        else:
+            try:
+                semester = int(semester_text)
+                if semester < 1 or semester > 8:
+                    raise ValueError
+                now = datetime.now().isoformat(timespec="seconds")
+                with db() as conn:
+                    conn.execute("INSERT INTO classes(class_code, department, semester, section, academic_year, semester_start_date, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                                 (class_code, department["code"], semester, section, academic_year, semester_start_date, now, now))
+                flash(f"Class {class_code} created in {department['name']}.", "success")
+                return redirect(url_for("principal_class_management", department_id=department_id))
+            except ValueError:
+                flash("Semester must be a number from 1 to 8.", "error")
+            except sqlite3.IntegrityError:
+                flash("That class code already exists. Use a unique class code.", "error")
+    with db() as conn:
+        classes = conn.execute("SELECT * FROM classes WHERE upper(department)=upper(?) OR upper(department)=upper(?) ORDER BY semester, section, academic_year, class_code",
+                               (department["code"], department["name"])).fetchall()
+    return render_template("class_management.html", classes=classes, department=department,
+                           admin_user=session.get("username", "principal"))
+
+
+@app.get("/principal/students")
+@role_required("principal")
+def principal_students_page():
+    """Principal can view students across all departments, including those from legacy database."""
+    department_code = request.args.get("branch", "").strip()
+    with db() as conn:
+        departments = conn.execute("SELECT code,name FROM departments ORDER BY name COLLATE NOCASE").fetchall()
+        classes = conn.execute("SELECT id,class_code,department,semester,section FROM classes ORDER BY department,semester,section,class_code").fetchall()
+        memberships = conn.execute("""SELECT cs.roll,c.id AS class_id,c.class_code,c.department,c.semester
+            FROM class_students cs JOIN classes c ON c.id=cs.class_id
+            ORDER BY c.department,c.class_code""").fetchall()
+
+    if not department_code and departments:
+        department_code = departments[0]["code"]
+
+    department = next((d for d in departments if d["code"].casefold() == department_code.casefold() or d["name"].casefold() == department_code.casefold()), None)
+    selected_branch_name = department["name"] if department else ""
+    branch_values = {department_code.casefold()} if department_code else set()
+    visible_classes = [c for c in classes if c["department"].strip().casefold() in branch_values] if branch_values else classes
+
+    loaded_students = load_students()
+
+    # Get student rolls from legacy database for the selected department
+    legacy_rolls = set()
+    if department_code:
+        legacy_rolls = registered_student_rolls_for_department(department_code)
+
+    # Merge legacy students into loaded_students
+    if legacy_rolls:
+        # We need to fetch details from legacy database for these rolls
+        try:
+            legacy_conn = sqlite3.connect(LEGACY_ATTENDANCE_DB, timeout=3)
+            legacy_conn.row_factory = sqlite3.Row
+            placeholders = ",".join("?" for _ in legacy_rolls)
+            legacy_rows = legacy_conn.execute(f"""SELECT st.roll_number, st.full_name
+                FROM students st
+                WHERE st.roll_number IN ({placeholders}) AND st.is_active=1""",
+                tuple(legacy_rolls)).fetchall()
+            for row in legacy_rows:
+                roll = str(row["roll_number"])
+                if roll not in loaded_students:
+                    loaded_students[roll] = {"roll": roll, "name": row["full_name"], "enrolled": False}
+        except sqlite3.Error:
+            pass
+        finally:
+            if "legacy_conn" in locals() and legacy_conn:
+                legacy_conn.close()
+
+    selected_semester = request.args.get("semester", "").strip()
+    if selected_semester not in {str(number) for number in range(1, 9)}:
+        selected_semester = ""
+    semester_counts = {str(number): set() for number in range(1, 9)}
+    for membership in memberships:
+        if membership["roll"] not in loaded_students:
+            continue
+        if department_code and membership["department"].strip().casefold() not in branch_values:
+            continue
+        semester_counts[str(membership["semester"])].add(membership["roll"])
+    if selected_semester:
+        visible_classes = [c for c in visible_classes if str(c["semester"]) == selected_semester]
+
+    selected_class_text = request.args.get("class_id", "").strip()
+    selected_class = next((c for c in visible_classes if str(c["id"]) == selected_class_text), None)
+
+    # Build classes_by_roll for memberships
+    classes_by_roll = defaultdict(list)
+    for membership in memberships:
+        classes_by_roll[membership["roll"]].append({
+            "class_id": membership["class_id"], "class_code": membership["class_code"],
+            "department": membership["department"], "semester": membership["semester"],
+        })
+
+    # Build students list with memberships
+    students = []
+    for student in loaded_students.values():
+        student["memberships"] = classes_by_roll.get(student["roll"], [])
+        # Only filter by class/semester/department if student actually has memberships
+        # Legacy students without dashboard DB memberships should still be visible
+        if selected_class and student["memberships"] and not any(m["class_id"] == selected_class["id"] for m in student["memberships"]):
+            continue
+        if selected_semester and student["memberships"] and not any(str(m["semester"]) == selected_semester for m in student["memberships"]):
+            continue
+        if department_code and student["memberships"] and not any(m["department"].strip().casefold() in branch_values for m in student["memberships"]):
+            continue
+        students.append(student)
+    students.sort(key=lambda s: (s["name"].casefold(), s["roll"]))
+
+    # Convert semester_counts to counts
+    semester_counts_display = {key: len(value) for key, value in semester_counts.items()}
+
+    return render_template("students.html",
+                           students=students,
+                           departments=departments,
+                           visible_classes=visible_classes,
+                           selected_branch=department_code,
+                           selected_branch_name=selected_branch_name,
+                           selected_class_text=selected_class_text,
+                           selected_semester=selected_semester,
+                           semester_counts=semester_counts_display,
+                           admin_user=session.get("username", "principal"))
+
+
+@app.route("/principal/lecturers", methods=["GET", "POST"])
+@role_required("principal")
+def principal_lecturers_page():
+    """Principal can manage lecturers across all departments."""
+    if request.method == "POST":
+        action = request.form.get("action", "create")
+        now = datetime.now().isoformat(timespec="seconds")
+        if action == "create":
+            username = request.form.get("username", "").strip()
+            display_name = request.form.get("display_name", "").strip()
+            password = request.form.get("password", "")
+            if not username or not display_name or len(username) > 80 or len(display_name) > 120:
+                flash("Enter a valid username and full name.", "error")
+            elif not password_meets_policy(password):
+                flash("Password must be at least 6 characters and include uppercase and lowercase letters, a number, and a special character.", "error")
+            else:
+                try:
+                    with db() as conn:
+                        conn.execute("INSERT INTO users(username,password_hash,role,display_name,created_at) VALUES(?,?,?,?,?)",
+                                     (username, generate_password_hash(password), "lecturer", display_name, now))
+                    audit("lecturer_created", "user", username, display_name)
+                    flash(f"Lecturer account '{username}' created.", "success")
+                except sqlite3.IntegrityError:
+                    flash("That username already exists.", "error")
+        elif action == "assign":
+            try:
+                user_id = int(request.form.get("user_id", ""))
+                class_id = int(request.form.get("class_id", ""))
+                subject_text = request.form.get("subject_id", "").strip()
+                subject_id = int(subject_text) if subject_text else None
+                with db() as conn:
+                    user = conn.execute("SELECT id,role FROM users WHERE id=?", (user_id,)).fetchone()
+                    class_row = conn.execute("SELECT id FROM classes WHERE id=?", (class_id,)).fetchone()
+                    subject = conn.execute("SELECT id,class_id FROM subjects WHERE id=?", (subject_id,)).fetchone() if subject_id else None
+                    if not user or user["role"] != "lecturer" or not class_row:
+                        raise ValueError("Choose a valid lecturer and class.")
+                    if subject_id and (not subject or subject["class_id"] != class_id):
+                        raise ValueError("The selected subject does not belong to that class.")
+                    exists = conn.execute("SELECT id FROM lecturer_assignments WHERE user_id=? AND class_id=? AND COALESCE(subject_id,0)=COALESCE(?,0)",
+                                          (user_id, class_id, subject_id)).fetchone()
+                    if exists:
+                        raise ValueError("This assignment already exists.")
+                    conn.execute("INSERT INTO lecturer_assignments(user_id,class_id,subject_id,assigned_at) VALUES(?,?,?,?)",
+                                 (user_id, class_id, subject_id, now))
+                audit("lecturer_assigned", "assignment", user_id, f"Class {class_id}, Subject {subject_id}")
+                flash("Lecturer assigned.", "success")
+            except (ValueError, sqlite3.Error) as e:
+                flash(str(e) or "Invalid assignment.", "error")
+        elif action == "unassign":
+            try:
+                assign_id = int(request.form.get("assign_id", ""))
+                with db() as conn:
+                    conn.execute("DELETE FROM lecturer_assignments WHERE id=?", (assign_id,))
+                flash("Assignment removed.", "success")
+            except (ValueError, sqlite3.Error):
+                flash("Invalid assignment ID.", "error")
+    with db() as conn:
+        lecturers = conn.execute("SELECT id,username,display_name,created_at FROM users WHERE role='lecturer' ORDER BY display_name").fetchall()
+        classes = conn.execute("SELECT id,class_code,department,semester,section,academic_year FROM classes ORDER BY department,semester,section,class_code").fetchall()
+        assignments = conn.execute("""SELECT la.id,la.user_id,u.display_name AS lecturer_name,la.class_id,c.class_code,c.department,c.semester,c.section,
+            s.name AS subject_name,s.code AS subject_code
+            FROM lecturer_assignments la
+            JOIN users u ON u.id=la.user_id
+            JOIN classes c ON c.id=la.class_id
+            LEFT JOIN subjects s ON s.id=la.subject_id AND s.class_id=la.class_id
+            ORDER BY c.department,c.class_code,u.display_name""").fetchall()
+    return render_template("lecturers.html", lecturers=lecturers, classes=classes,
+                           assignments=assignments, admin_user=session.get("username", "principal"))
+
+
+@app.route("/principal/timetable", methods=["GET", "POST"])
+@role_required("principal")
+def principal_timetable_page():
+    """Principal can import/view timetable for any department."""
+    department_id_text = request.values.get("department_id", "").strip()
+    department = None
+    with db() as conn:
+        departments = conn.execute("SELECT * FROM departments ORDER BY name COLLATE NOCASE").fetchall()
+        if department_id_text:
+            try:
+                department_id = int(department_id_text)
+            except ValueError:
+                flash("Invalid department.", "error")
+                return redirect(url_for("principal_dashboard"))
+            department = conn.execute("SELECT * FROM departments WHERE id=?", (department_id,)).fetchone()
+            if not department:
+                flash("Department not found.", "error")
+                return redirect(url_for("principal_dashboard"))
+        elif departments:
+            department = departments[0]
+
+    if request.method == "POST":
+        if not department:
+            flash("Select a department before importing a timetable.", "error")
+            return redirect(url_for("principal_timetable_page"))
+        upload = request.files.get("timetable_file")
+        if not upload or not upload.filename:
+            flash("Choose a CSV or XLSX timetable file.", "error")
+        else:
+            try:
+                rows = parse_timetable_upload(upload)
+                if department:
+                    with db() as conn:
+                        department_class_ids = {row[0] for row in conn.execute(
+                            "SELECT id FROM classes WHERE upper(department)=upper(?) OR upper(department)=upper(?)",
+                            (department["code"], department["name"])).fetchall()}
+                    valid_rows = [r for r in rows if r.get("class_id") in department_class_ids]
+                    if not valid_rows:
+                        flash("No timetable rows matched classes in this department. Check class codes in the file.", "error")
+                    else:
+                        upsert_timetable(valid_rows, department["code"])
+                        flash(f"Timetable imported for {department['name']} ({len(valid_rows)} entries).", "success")
+            except Exception as e:
+                flash(f"Failed to import timetable: {e}", "error")
+        return redirect(url_for("principal_timetable_page", department_id=department["id"] if department else ""))
+
+    # Build department schedule for display
+    department_schedule = []
+    if department:
+        today = date.today().isoformat()
+        department_schedule = [row for row in _build_lecture_rows(today)
+                               if row["department"].strip().casefold() in
+                               {department["code"].strip().casefold(), department["name"].strip().casefold()}]
+
+    with db() as conn:
+        departments = conn.execute("SELECT * FROM departments ORDER BY name COLLATE NOCASE").fetchall()
+    return render_template("timetable.html", department=department, departments=departments,
+                           department_schedule=department_schedule,
+                           admin_user=session.get("username", "principal"))
+
+
 @app.post("/departments/<int:department_id>/edit")
-@role_required("hod")
-def edit_department(department_id):
+@hod_department_required
+def edit_department(department_id, hod_department):
     code = request.form.get("code", "").strip().upper()
     name = request.form.get("name", "").strip()
     description = request.form.get("description", "").strip()
@@ -1337,8 +2012,8 @@ def edit_department(department_id):
 
 
 @app.post("/departments/<int:department_id>/delete")
-@role_required("hod")
-def delete_department(department_id):
+@hod_department_required
+def delete_department(department_id, hod_department):
     with db() as conn:
         department = conn.execute("SELECT * FROM departments WHERE id=?", (department_id,)).fetchone()
         if not department:
@@ -1355,13 +2030,17 @@ def delete_department(department_id):
 
 
 @app.route("/departments/<int:department_id>/classes", methods=["GET", "POST"])
-@role_required("hod")
-def class_management(department_id):
+@hod_department_required
+def class_management(department_id, hod_department):
     with db() as conn:
         department = conn.execute("SELECT * FROM departments WHERE id=?", (department_id,)).fetchone()
     if not department:
         flash("Department not found.", "error")
         return redirect(url_for("department_management"))
+    # Verify the department belongs to this HOD
+    if department["code"].strip().casefold() != hod_department.strip().casefold() and department["name"].strip().casefold() != hod_department.strip().casefold():
+        flash("You can only manage your assigned department.", "error")
+        return redirect(url_for("index"))
     if request.method == "POST":
         class_code = request.form.get("class_code", "").strip().upper()
         section = request.form.get("section", "").strip().upper()
@@ -1584,24 +2263,27 @@ def delete_class(class_id):
 
 
 @app.get("/students")
-@role_required("hod")
-def students_page():
+@hod_department_required
+def students_page(hod_department):
     with db() as conn:
-        departments = conn.execute("SELECT code,name FROM departments ORDER BY name COLLATE NOCASE").fetchall()
-        classes = conn.execute("SELECT id,class_code,department,semester,section FROM classes ORDER BY department,semester,section,class_code").fetchall()
+        # Only show the HOD's assigned department
+        departments = conn.execute("SELECT code,name FROM departments WHERE upper(code)=upper(?) OR upper(name)=upper(?) ORDER BY name COLLATE NOCASE", (hod_department, hod_department)).fetchall()
+        classes = conn.execute("SELECT id,class_code,department,semester,section FROM classes WHERE upper(department)=upper(?) OR upper(department)=upper(?) ORDER BY department,semester,section,class_code", (hod_department, hod_department)).fetchall()
         memberships = conn.execute("""SELECT cs.roll,c.id AS class_id,c.class_code,c.department,c.semester
             FROM class_students cs JOIN classes c ON c.id=cs.class_id
-            ORDER BY c.department,c.class_code""").fetchall()
+            WHERE upper(c.department)=upper(?) OR upper(c.department)=upper(?)
+            ORDER BY c.department,c.class_code""", (hod_department, hod_department)).fetchall()
 
-    selected_branch = request.args.get("branch", "all").strip()
-    department = next((d for d in departments if d["code"].casefold() == selected_branch.casefold()), None)
+    # Force the selected branch to be the HOD's department
+    selected_branch = hod_department
+    department = next((d for d in departments if d["code"].casefold() == hod_department.casefold() or d["name"].casefold() == hod_department.casefold()), None)
     if not department:
-        selected_branch = "all"
+        flash("Department not found.", "error")
+        return redirect(url_for("index"))
     selected_branch_name = department["name"] if department else ""
     visible_classes = classes
-    if department:
-        branch_values = {department["code"].casefold(), department["name"].casefold()}
-        visible_classes = [c for c in classes if c["department"].strip().casefold() in branch_values]
+    branch_values = {hod_department.casefold()}
+    visible_classes = [c for c in classes if c["department"].strip().casefold() in branch_values]
 
     loaded_students = load_students()
     selected_semester = request.args.get("semester", "").strip()
@@ -1649,8 +2331,8 @@ def students_page():
 
 
 @app.post("/students/add")
-@role_required("hod")
-def add_student():
+@hod_department_required
+def add_student(hod_department):
     roll = request.form.get("roll", "").strip()
     name = request.form.get("name", "").strip()
     if not roll or not name:
@@ -1668,8 +2350,8 @@ def add_student():
 
 
 @app.post("/students/<path:roll>/edit")
-@role_required("hod")
-def edit_student(roll):
+@hod_department_required
+def edit_student(roll, hod_department):
     name = request.form.get("name", "").strip()
     students = load_students()
     if roll not in students:
@@ -1691,8 +2373,8 @@ def edit_student(roll):
 
 
 @app.post("/students/<path:roll>/delete")
-@role_required("hod")
-def delete_student(roll):
+@hod_department_required
+def delete_student(roll, hod_department):
     # Delete only dashboard metadata/pending records; never mutate the face embedding file.
     with db() as conn:
         conn.execute("DELETE FROM student_overrides WHERE roll=?", (roll,))
@@ -1702,8 +2384,8 @@ def delete_student(roll):
 
 
 @app.get("/student/<path:roll>")
-@role_required("hod")
-def student_report(roll):
+@hod_department_required
+def student_report(roll, hod_department):
     students = load_students()
     if roll not in students:
         flash("Student was not found.", "error")
@@ -1836,11 +2518,11 @@ def _pdf_download(title, subtitle, headers, rows, filename):
 
 
 @app.get("/export")
-@role_required("hod")
-def export_csv():
+@hod_department_required
+def export_csv(hod_department):
     selected_date = request.args.get("date", date.today().isoformat())
     data = dashboard_data(selected_date, request.args.get("q", "").strip(),
-                          branch=request.args.get("record_branch", "all").strip(),
+                          branch=hod_department,
                           class_id=request.args.get("record_class_id", "").strip())
     headers = ["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"]
     rows = [[selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]]
@@ -1849,8 +2531,8 @@ def export_csv():
 
 
 @app.get("/export.xlsx")
-@role_required("hod")
-def export_excel():
+@hod_department_required
+def export_excel(hod_department):
     try:
         import openpyxl  # noqa: F401
     except ImportError:
@@ -1858,7 +2540,7 @@ def export_excel():
         return redirect(url_for("index"))
     selected_date = request.args.get("date", date.today().isoformat())
     data = dashboard_data(selected_date, request.args.get("q", "").strip(),
-                          branch=request.args.get("record_branch", "all").strip(),
+                          branch=hod_department,
                           class_id=request.args.get("record_class_id", "").strip())
     headers = ["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"]
     rows = [[selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]]
@@ -1867,8 +2549,8 @@ def export_excel():
 
 
 @app.get("/export.pdf")
-@role_required("hod")
-def export_pdf():
+@hod_department_required
+def export_pdf(hod_department):
     try:
         import reportlab  # noqa: F401
     except ImportError:
@@ -1876,7 +2558,7 @@ def export_pdf():
         return redirect(url_for("index"))
     selected_date = request.args.get("date", date.today().isoformat())
     data = dashboard_data(selected_date, request.args.get("q", "").strip(),
-                          branch=request.args.get("record_branch", "all").strip(),
+                          branch=hod_department,
                           class_id=request.args.get("record_class_id", "").strip())
     headers = ["Date", "Roll Number", "Student Name", "Class / Section", "Time", "Status"]
     rows = [[selected_date, row["roll"], row["name"], row["class_name"], row["time"], row["status"]]
@@ -1887,8 +2569,8 @@ def export_pdf():
 
 
 @app.post("/start-attendance")
-@role_required("hod")
-def start_attendance():
+@hod_department_required
+def start_attendance(hod_department):
     script = BASE_DIR / "class_attendance.py"
     try:
         sync_web_classes_to_desktop_db()
@@ -1900,8 +2582,8 @@ def start_attendance():
 
 
 @app.route("/lecturers", methods=["GET", "POST"])
-@role_required("hod")
-def lecturers_page():
+@hod_department_required
+def lecturers_page(hod_department):
     if request.method == "POST":
         action = request.form.get("action", "create")
         now = datetime.now().isoformat(timespec="seconds")
@@ -1960,8 +2642,8 @@ def lecturers_page():
 
 
 @app.post("/lecturers/assignments/<int:assignment_id>/delete")
-@role_required("hod")
-def delete_lecturer_assignment(assignment_id):
+@hod_department_required
+def delete_lecturer_assignment(assignment_id, hod_department):
     with db() as conn:
         row = conn.execute("SELECT user_id,class_id FROM lecturer_assignments WHERE id=?", (assignment_id,)).fetchone()
         conn.execute("DELETE FROM lecturer_assignments WHERE id=?", (assignment_id,))
@@ -1974,12 +2656,13 @@ def delete_lecturer_assignment(assignment_id):
 
 
 @app.route("/classes/<int:class_id>/subjects", methods=["GET", "POST"])
-@role_required("hod")
-def class_subjects(class_id):
+@hod_department_required
+def class_subjects(class_id, hod_department):
     with db() as conn:
-        class_record = conn.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
+        # Verify the class belongs to HOD's department
+        class_record = conn.execute("SELECT * FROM classes WHERE id=? AND (upper(department)=upper(?) OR upper(department)=upper(?))", (class_id, hod_department, hod_department)).fetchone()
         if not class_record:
-            flash("Class not found.", "error")
+            flash("Class not found or not in your assigned department.", "error")
             return redirect(url_for("department_management"))
         if request.method == "POST":
             code = request.form.get("code", "").strip().upper()
@@ -2086,21 +2769,28 @@ def parse_timetable_upload(file_storage):
 
 
 @app.route("/timetable", methods=["GET", "POST"])
-@role_required("hod")
-def timetable_page():
+@hod_department_required
+def timetable_page(hod_department):
     department_id_text = request.values.get("department_id", "").strip()
     department = None
-    if department_id_text:
-        try:
-            department_id = int(department_id_text)
-        except ValueError:
-            flash("Invalid department.", "error")
-            return redirect(url_for("index"))
-        with db() as conn:
+    with db() as conn:
+        if department_id_text:
+            try:
+                department_id = int(department_id_text)
+            except ValueError:
+                flash("Invalid department.", "error")
+                return redirect(url_for("index"))
             department = conn.execute("SELECT * FROM departments WHERE id=?", (department_id,)).fetchone()
-        if not department:
-            flash("Department not found.", "error")
-            return redirect(url_for("index"))
+            if not department:
+                flash("Department not found.", "error")
+                return redirect(url_for("index"))
+            # Verify department matches HOD's assigned department
+            if department["code"].strip().casefold() != hod_department.strip().casefold() and department["name"].strip().casefold() != hod_department.strip().casefold():
+                flash("You can only manage your assigned department.", "error")
+                return redirect(url_for("index"))
+        else:
+            # Default to HOD's assigned department
+            department = conn.execute("SELECT * FROM departments WHERE upper(code)=upper(?) OR upper(name)=upper(?)", (hod_department, hod_department)).fetchone()
 
     if request.method == "POST":
         if not department:
@@ -2140,7 +2830,7 @@ def timetable_page():
                 flash(f"Imported {len(rows)} timetable entries. Automatic launch runs while app.py is running on the camera computer.", "success")
             except (ValueError, sqlite3.Error) as exc:
                 flash(f"Timetable import failed: {exc}", "error")
-        return redirect(url_for("timetable_page", department_id=department["id"]))
+        return redirect(url_for("timetable_page", department_id=department["id"] if department else None))
     with db() as conn:
         if department:
             entries = conn.execute("""SELECT t.*,c.class_code,s.code AS subject_code,s.name AS subject_name
@@ -2986,7 +3676,7 @@ if __name__ == "__main__":
         has_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0
     print("Smart Attendance Dashboard: http://127.0.0.1:5000")
     if not has_users:
-        print("First run: open http://127.0.0.1:5000/setup to create the HOD account.")
+        print("First run: open http://127.0.0.1:5000/setup to create the Principal account.")
     import threading
     threading.Thread(target=scheduler_loop, name="attendance-scheduler", daemon=True).start()
     app.run(host="127.0.0.1", port=5000, debug=False)
