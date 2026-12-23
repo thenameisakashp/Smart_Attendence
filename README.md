@@ -11,9 +11,9 @@ A local Flask dashboard and Tkinter student registration tool for managing depar
 - Parent absence alerts are optional and require Twilio environment configuration.
 - CSV, Excel, and PDF exports are supported for class and session reports.
 
-## Known incomplete feature
+## Attendance camera workflows
 
-The web class attendance launcher in `app.py` expects `class_attendance_web.py`, but that file is not present in this repository. As a result, starting manual or scheduled web class attendance currently fails when the launcher is invoked. The attendance session and report routes exist, but they do not replace the missing camera program. The original Tkinter attendance workflow remains available through **Open attendance window** on the dashboard.
+Web class attendance launches `class_attendance_web.py` with the selected class roster. The legacy **Open attendance window** action launches `class_attendance.py`, which lets staff choose a desktop class and subject and then opens the same camera workflow. Both use enrolled face features, require the active liveness check, and write attendance to their respective SQLite session tables. Press **Q** or **Esc** to finish a session. Timetable sessions are also launched by the scheduler while the app is running.
 
 ## Requirements and setup (Windows)
 
@@ -56,6 +56,8 @@ Absent status shown in web session reports may be derived from assigned students
 
 - `app.py` — Flask routes, authentication, scheduler, and reporting.
 - `student_manager.py` — Tkinter student and face registration tool.
+- `class_attendance.py` — legacy desktop class and subject selector.
+- `class_attendance_web.py` — webcam recognition and attendance writer for web and legacy sessions.
 - `database.py` — legacy desktop SQLite schema.
 - `camera_utils.py`, `liveness.py` — camera access and liveness checks.
 - `data_paths.py`, `constants.py` — shared paths and configuration.

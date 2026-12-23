@@ -1311,6 +1311,13 @@ def sync_web_classes_to_desktop_db():
         conn.execute("""CREATE TABLE IF NOT EXISTS web_class_sync (
             web_class_id INTEGER PRIMARY KEY, section_id INTEGER NOT NULL UNIQUE,
             FOREIGN KEY(section_id) REFERENCES sections(id))""")
+        active_web_ids = {row["id"] for row in web_classes}
+        # Classes can be deleted/recreated in the dashboard. Remove only their stale
+        # cross-database mapping; keep the desktop section and any student data intact.
+        for old_mapping in conn.execute("SELECT web_class_id FROM web_class_sync").fetchall():
+            if old_mapping["web_class_id"] not in active_web_ids:
+                conn.execute("DELETE FROM web_class_sync WHERE web_class_id=?",
+                             (old_mapping["web_class_id"],))
         category = conn.execute("SELECT id FROM education_categories WHERE name='Engineering'").fetchone()
         if category is None:
             category_id = conn.execute("INSERT INTO education_categories(name) VALUES('Engineering')").lastrowid
@@ -1336,16 +1343,36 @@ def sync_web_classes_to_desktop_db():
                 semester_id = semester["id"]
                 conn.execute("UPDATE semesters SET name=? WHERE id=?", (semester_name, semester_id))
             mapping = conn.execute("SELECT section_id FROM web_class_sync WHERE web_class_id=?", (cls["id"],)).fetchone()
-            if mapping:
+            existing = conn.execute(
+                "SELECT id FROM sections WHERE academic_level_id=? AND semester_id=? AND name=?",
+                (level_id, semester_id, cls["class_code"]),
+            ).fetchone()
+            if existing:
+                section_id = existing["id"]
+            elif mapping:
                 section_id = mapping["section_id"]
-                conn.execute("UPDATE sections SET academic_level_id=?,semester_id=?,name=? WHERE id=?", (level_id, semester_id, cls["class_code"], section_id))
+                conn.execute("UPDATE sections SET academic_level_id=?,semester_id=?,name=? WHERE id=?",
+                             (level_id, semester_id, cls["class_code"], section_id))
             else:
-                existing = conn.execute("SELECT id FROM sections WHERE academic_level_id=? AND semester_id=? AND name=?", (level_id, semester_id, cls["class_code"])).fetchone()
-                if existing:
-                    section_id = existing["id"]
-                else:
-                    section_id = conn.execute("INSERT INTO sections(academic_level_id,semester_id,name) VALUES(?,?,?)", (level_id, semester_id, cls["class_code"])).lastrowid
-                conn.execute("INSERT OR REPLACE INTO web_class_sync(web_class_id,section_id) VALUES(?,?)", (cls["id"], section_id))
+                section_id = conn.execute(
+                    "INSERT INTO sections(academic_level_id,semester_id,name) VALUES(?,?,?)",
+                    (level_id, semester_id, cls["class_code"]),
+                ).lastrowid
+
+            owner = conn.execute("SELECT web_class_id FROM web_class_sync WHERE section_id=?", (section_id,)).fetchone()
+            if owner and owner["web_class_id"] != cls["id"]:
+                raise ValueError(
+                    f"Desktop section '{cls['class_code']}' is already linked to another web class. "
+                    "Resolve the duplicate class/section mapping before opening Student Manager."
+                )
+            if mapping and mapping["section_id"] != section_id:
+                # A section may have been created manually before its web mapping. Move its
+                # enrolled desktop students to the canonical section before repairing the map.
+                conn.execute("UPDATE students SET section_id=? WHERE section_id=?",
+                             (section_id, mapping["section_id"]))
+            conn.execute("""INSERT INTO web_class_sync(web_class_id,section_id) VALUES(?,?)
+                ON CONFLICT(web_class_id) DO UPDATE SET section_id=excluded.section_id""",
+                (cls["id"], section_id))
 
 
 def launch_desktop_script(script, *args, startup_wait=1.5, session_id=None):
@@ -3615,6 +3642,14 @@ def health():
 
     # 2. ONNX model files
     models_dir = BASE_DIR / "models"
+    camera_program = BASE_DIR / "class_attendance_web.py"
+    checks["attendance_program"] = {
+        "status": "ok" if camera_program.is_file() else "error",
+        "message": "Camera attendance program present" if camera_program.is_file()
+        else "class_attendance_web.py is missing",
+    }
+    if not camera_program.is_file():
+        overall = "degraded"
     required_models = [
         "face_detection_yunet_2023mar.onnx",
         "face_recognition_sface_2021dec.onnx",
